@@ -5,13 +5,14 @@ Copy patterns from here into the gitignored `local/` directory on each host.
 ```sh
 mkdir -p local
 cp config/general-webhook.yaml.example local/general-webhook.yaml
-# optional logs profile:
-# mkdir -p local/fluent-bit/inputs.d
 ```
 
 Constraints:
 
-- `local/general-webhook.yaml` is required for the core webhook image build.
-- That YAML must reference `${ENV_NAME}` or secret file paths only — never real tokens.
+- `local/general-webhook.yaml` is required for the webhook image build.
+- Core sources are `container-resource` and `container-status` only.
+- That YAML must reference `${ENV_NAME}` only — never real tokens.
 - Changing routing YAML requires `docker compose build general-webhook`.
+- Do not add a log source in this release. The future source name and ingestion protocol are intentionally undefined.
+- A future log adapter must first satisfy `docs/CONTAINER_LOG_CONTRACT.md`; it must not be introduced as an undocumented host-local customization.
 - `local/` is never committed; `git pull` will not overwrite it.

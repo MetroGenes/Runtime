@@ -1,13 +1,15 @@
-# P1 skeleton: listen on 2375 and forward allowlisted Docker observe APIs
-# to the mounted docker.sock. Full allowlist enforcement lands in P3.
-#
-# Until P3 lands, this image refuses to start so a skeleton deploy cannot
-# accidentally expose an unrestricted Docker API.
+# Allowlisted Docker Engine observe API proxy.
+# Only GET/HEAD on ping/version/info/containers/events/stats paths.
+
+FROM golang:1.22-alpine AS build
+WORKDIR /src
+COPY docker/docker-api-proxy/go.mod ./
+COPY docker/docker-api-proxy/*.go ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/docker-api-proxy .
 
 FROM alpine:3.22
-RUN apk add --no-cache ca-certificates
-COPY docker/docker-api-proxy/entrypoint.sh /entrypoint.sh
-RUN chmod 0555 /entrypoint.sh
-EXPOSE 2375
+RUN apk add --no-cache ca-certificates wget
+COPY --from=build /out/docker-api-proxy /usr/local/bin/docker-api-proxy
 USER nobody
-ENTRYPOINT ["/entrypoint.sh"]
+EXPOSE 2375
+ENTRYPOINT ["/usr/local/bin/docker-api-proxy"]

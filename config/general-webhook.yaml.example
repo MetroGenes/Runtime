@@ -1,6 +1,9 @@
-# Runtime source routing for General Webhook.
+# Runtime source routing for General Webhook (core performance monitoring).
 # Copy to local/general-webhook.yaml and rebuild the webhook image after edits.
 # Secrets must stay in .env / *_FILE — never paste real tokens here.
+#
+# Core sources only. This release has no log source or fixed log provider; see
+# docs/CONTAINER_LOG_CONTRACT.md for the future provider-neutral extension port.
 
 server:
   addr: ":8080"
@@ -75,32 +78,4 @@ sources:
             "chat_id": "${TG_CHAT_ID}",
             "message_thread_id": ${TG_TOPIC_ID},
             "text": "🖥 [${HOST_LABEL}][${category}][${severity}] ${service} ${event}\ncontainer: ${container}\n${message}\nobserved_at: ${observed_at}\ndedupe: ${dedupe_key}"
-          }
-
-  # Optional logs profile (fluent-bit). Keep token empty / unused when profile is off.
-  - name: container-log
-    auth:
-      type: token
-      header: X-Webhook-Token
-      secret: ${LOG_WEBHOOK_TOKEN}
-    extract:
-      category: "$.category"
-      severity: "$.severity"
-      service: "$.service"
-      container: "$.container"
-      message: "$.message"
-      observed_at: "$.observed_at"
-      dedupe_key: "$.dedupe_key"
-    rules: []
-    actions:
-      - type: http
-        url: "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage"
-        method: POST
-        headers:
-          Content-Type: application/json
-        body: |
-          {
-            "chat_id": "${TG_CHAT_ID}",
-            "message_thread_id": ${TG_TOPIC_ID},
-            "text": "🖥 [${HOST_LABEL}][${category}][${severity}] ${service}\ncontainer: ${container}\n${message}\nobserved_at: ${observed_at}\ndedupe: ${dedupe_key}"
           }
