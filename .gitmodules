@@ -1,0 +1,3 @@
+[submodule "components/general-webhook"]
+	path = components/general-webhook
+	url = git@github.com:MetroGenes/General_Webhook.git

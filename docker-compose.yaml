@@ -1,0 +1,220 @@
+# Runtime core + optional logs profile.
+# Networks and permission model: NETWORK_TOPOLOGY.md
+#
+# Default:  docker compose up -d --build
+# With logs: COMPOSE_PROFILES=logs docker compose up -d --build
+#
+# P1 skeleton: service names, networks, and profiles are wired.
+# Full monitor/proxy behavior lands in P3; Fluent Bit inputs in P5.
+
+name: runtime
+
+services:
+  general-webhook:
+    build:
+      context: .
+      dockerfile: docker/general-webhook/Dockerfile
+      args:
+        WEBHOOK_UID: ${WEBHOOK_UID:-10001}
+        WEBHOOK_GID: ${WEBHOOK_GID:-10001}
+    image: ${WEBHOOK_IMAGE:?set WEBHOOK_IMAGE in .env}
+    container_name: runtime-general-webhook
+    hostname: general-webhook
+    user: "${WEBHOOK_UID:-10001}:${WEBHOOK_GID:-10001}"
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 45s
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    expose:
+      - "8080"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      HOST_LABEL: ${HOST_LABEL:?set HOST_LABEL in .env}
+      TG_CHAT_ID: ${TG_CHAT_ID:?set TG_CHAT_ID in .env}
+      TG_TOPIC_ID: ${TG_TOPIC_ID:?set TG_TOPIC_ID in .env}
+      TG_BOT_TOKEN: ${TG_BOT_TOKEN:?set TG_BOT_TOKEN in .env}
+      RESOURCE_WEBHOOK_TOKEN: ${RESOURCE_WEBHOOK_TOKEN:?set RESOURCE_WEBHOOK_TOKEN in .env}
+      STATUS_WEBHOOK_TOKEN: ${STATUS_WEBHOOK_TOKEN:?set STATUS_WEBHOOK_TOKEN in .env}
+      LOG_WEBHOOK_TOKEN: ${LOG_WEBHOOK_TOKEN:-}
+      RUNTIME_GIT_COMMIT: ${RUNTIME_GIT_COMMIT:-unknown}
+      GENERAL_WEBHOOK_GIT_COMMIT: ${GENERAL_WEBHOOK_GIT_COMMIT:-unknown}
+    volumes:
+      - type: bind
+        source: ${WEBHOOK_DATA_DIR:?set WEBHOOK_DATA_DIR in .env}
+        target: /app/data
+        bind:
+          create_host_path: false
+    networks:
+      monitor-internal:
+        aliases:
+          - general-webhook
+      runtime-egress:
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/readyz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  docker-api-proxy:
+    build:
+      context: .
+      dockerfile: docker/docker-api-proxy/Dockerfile
+    image: ${DOCKER_API_PROXY_IMAGE:?set DOCKER_API_PROXY_IMAGE in .env}
+    container_name: runtime-docker-api-proxy
+    hostname: docker-api-proxy
+    restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777
+    expose:
+      - "2375"
+    volumes:
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      docker-observe:
+        aliases:
+          - docker-api-proxy
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+  docker-status-monitor:
+    build:
+      context: .
+      dockerfile: docker/docker-status-monitor/Dockerfile
+      args:
+        RUNTIME_UID: ${RUNTIME_UID:-10002}
+        RUNTIME_GID: ${RUNTIME_GID:-10002}
+    image: ${STATUS_MONITOR_IMAGE:?set STATUS_MONITOR_IMAGE in .env}
+    container_name: runtime-docker-status-monitor
+    hostname: docker-status-monitor
+    user: "${RUNTIME_UID:-10002}:${RUNTIME_GID:-10002}"
+    restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      HOST_LABEL: ${HOST_LABEL:?set HOST_LABEL in .env}
+      DOCKER_HOST: tcp://docker-api-proxy:2375
+      RESOURCE_WEBHOOK_URL: http://general-webhook:8080/webhook/container-resource
+      STATUS_WEBHOOK_URL: http://general-webhook:8080/webhook/container-status
+      RESOURCE_WEBHOOK_TOKEN: ${RESOURCE_WEBHOOK_TOKEN:?set RESOURCE_WEBHOOK_TOKEN in .env}
+      STATUS_WEBHOOK_TOKEN: ${STATUS_WEBHOOK_TOKEN:?set STATUS_WEBHOOK_TOKEN in .env}
+      CPU_WARN_PCT: ${CPU_WARN_PCT:-70}
+      CPU_CRIT_PCT: ${CPU_CRIT_PCT:-90}
+      MEM_WARN_PCT: ${MEM_WARN_PCT:-80}
+      MEM_CRIT_PCT: ${MEM_CRIT_PCT:-92}
+      CHECK_INTERVAL: ${CHECK_INTERVAL:-30}
+      ALERT_COOLDOWN: ${ALERT_COOLDOWN:-600}
+    volumes:
+      - type: bind
+        source: ${STATUS_DATA_DIR:?set STATUS_DATA_DIR in .env}
+        target: /var/lib/runtime-status
+        bind:
+          create_host_path: false
+    networks:
+      monitor-internal:
+      docker-observe:
+    depends_on:
+      - docker-api-proxy
+      - general-webhook
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+  fluent-bit:
+    profiles: ["logs"]
+    build:
+      context: .
+      dockerfile: docker/fluent-bit/Dockerfile
+    image: ${FLUENT_BIT_IMAGE:?set FLUENT_BIT_IMAGE in .env}
+    container_name: runtime-fluent-bit
+    hostname: fluent-bit
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      HOST_LABEL: ${HOST_LABEL:?set HOST_LABEL in .env}
+      LOG_WEBHOOK_URL: http://general-webhook:8080/webhook/container-log
+      LOG_WEBHOOK_TOKEN: ${LOG_WEBHOOK_TOKEN:?set LOG_WEBHOOK_TOKEN in .env when using logs profile}
+    volumes:
+      - type: bind
+        source: ./config/fluent-bit/fluent-bit.conf
+        target: /fluent-bit/etc/fluent-bit.conf
+        read_only: true
+      - type: bind
+        source: ./config/fluent-bit/parsers.conf
+        target: /fluent-bit/etc/parsers.conf
+        read_only: true
+      - type: bind
+        source: ${FLUENT_BIT_DATA_DIR:?set FLUENT_BIT_DATA_DIR in .env}
+        target: /var/lib/fluent-bit
+        bind:
+          create_host_path: false
+      # Log sources are opt-in via host allowlist / labels in P5.
+      # Do not mount /var/lib/docker/containers until logs profile is implemented.
+    networks:
+      monitor-internal:
+      docker-observe:
+    depends_on:
+      - general-webhook
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+networks:
+  # Stable alert ingress. Owned by host bootstrap; Runtime must not delete it on down.
+  monitor-internal:
+    name: monitor-internal
+    external: true
+
+  # Restricted Docker observe API plane. Created by this Compose project.
+  docker-observe:
+    name: docker-observe
+    driver: bridge
+    internal: true
+
+  # Outbound HTTP for General Webhook only. No host ports.
+  runtime-egress:
+    name: runtime-egress
+    driver: bridge

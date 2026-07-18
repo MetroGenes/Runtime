@@ -1,0 +1,24 @@
+# Host-local secrets and config (never commit)
+.env
+.env.*
+!.env.example
+local/
+!local.example/
+
+# Runtime data and backups
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+backups/
+*.bak
+
+# Build / editor noise
+*.swp
+*.swo
+*~
+.DS_Store
+.idea/
+.vscode/
+*.log

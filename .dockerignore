@@ -1,0 +1,24 @@
+# Never send secrets or host state into any build context.
+.git
+.gitmodules
+.env
+.env.*
+!**/.env.example
+data/
+backups/
+*.db
+*.db-journal
+*.bak
+*.log
+.idea/
+.vscode/
+docs/
+bin/
+RUNTIME_PLAN.md
+NETWORK_TOPOLOGY.md
+README.md
+
+# Exclude host-local config, then whitelist only the routing YAML for webhook build.
+# That file must not contain real secrets — only ${ENV} or secret file paths.
+local/*
+!local/general-webhook.yaml

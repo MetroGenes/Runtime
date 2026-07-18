@@ -1,0 +1,106 @@
+# Runtime source routing for General Webhook.
+# Copy to local/general-webhook.yaml and rebuild the webhook image after edits.
+# Secrets must stay in .env / *_FILE — never paste real tokens here.
+
+server:
+  addr: ":8080"
+
+log:
+  level: "info"
+
+store:
+  path: "data/webhook.db"
+  retention: 720h
+  retain_payload: true
+
+queue:
+  workers: 4
+  buffer: 256
+  max_retries: 3
+
+sources:
+  # Core: docker-status-monitor resource alerts
+  - name: container-resource
+    auth:
+      type: token
+      header: X-Webhook-Token
+      secret: ${RESOURCE_WEBHOOK_TOKEN}
+    extract:
+      category: "$.category"
+      severity: "$.severity"
+      service: "$.service"
+      container: "$.container"
+      metric: "$.metric"
+      message: "$.message"
+      observed_at: "$.observed_at"
+      dedupe_key: "$.dedupe_key"
+    rules: []
+    actions:
+      - type: http
+        url: "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage"
+        method: POST
+        headers:
+          Content-Type: application/json
+        body: |
+          {
+            "chat_id": "${TG_CHAT_ID}",
+            "message_thread_id": ${TG_TOPIC_ID},
+            "text": "🖥 [${HOST_LABEL}][${category}][${severity}] ${service} ${metric}\ncontainer: ${container}\n${message}\nobserved_at: ${observed_at}\ndedupe: ${dedupe_key}"
+          }
+
+  # Core: docker-status-monitor lifecycle / health / OOM
+  - name: container-status
+    auth:
+      type: token
+      header: X-Webhook-Token
+      secret: ${STATUS_WEBHOOK_TOKEN}
+    extract:
+      category: "$.category"
+      severity: "$.severity"
+      service: "$.service"
+      container: "$.container"
+      event: "$.event"
+      message: "$.message"
+      observed_at: "$.observed_at"
+      dedupe_key: "$.dedupe_key"
+    rules: []
+    actions:
+      - type: http
+        url: "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage"
+        method: POST
+        headers:
+          Content-Type: application/json
+        body: |
+          {
+            "chat_id": "${TG_CHAT_ID}",
+            "message_thread_id": ${TG_TOPIC_ID},
+            "text": "🖥 [${HOST_LABEL}][${category}][${severity}] ${service} ${event}\ncontainer: ${container}\n${message}\nobserved_at: ${observed_at}\ndedupe: ${dedupe_key}"
+          }
+
+  # Optional logs profile (fluent-bit). Keep token empty / unused when profile is off.
+  - name: container-log
+    auth:
+      type: token
+      header: X-Webhook-Token
+      secret: ${LOG_WEBHOOK_TOKEN}
+    extract:
+      category: "$.category"
+      severity: "$.severity"
+      service: "$.service"
+      container: "$.container"
+      message: "$.message"
+      observed_at: "$.observed_at"
+      dedupe_key: "$.dedupe_key"
+    rules: []
+    actions:
+      - type: http
+        url: "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage"
+        method: POST
+        headers:
+          Content-Type: application/json
+        body: |
+          {
+            "chat_id": "${TG_CHAT_ID}",
+            "message_thread_id": ${TG_TOPIC_ID},
+            "text": "🖥 [${HOST_LABEL}][${category}][${severity}] ${service}\ncontainer: ${container}\n${message}\nobserved_at: ${observed_at}\ndedupe: ${dedupe_key}"
+          }
