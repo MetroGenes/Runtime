@@ -54,7 +54,7 @@ fi
 runtime_load_dotenv .env
 
 required_missing=0
-for key in HOST_LABEL TG_CHAT_ID TG_TOPIC_ID TG_BOT_TOKEN RESOURCE_WEBHOOK_TOKEN STATUS_WEBHOOK_TOKEN \
+for key in HOST_LABEL TG_CHAT_ID TG_TOPIC_ID TG_BOT_TOKEN ADMIN_TOKEN RESOURCE_WEBHOOK_TOKEN STATUS_WEBHOOK_TOKEN \
            RUNTIME_DATA_ROOT WEBHOOK_DATA_DIR STATUS_DATA_DIR \
            WEBHOOK_IMAGE DOCKER_API_PROXY_IMAGE STATUS_MONITOR_IMAGE \
            WEBHOOK_UID WEBHOOK_GID RUNTIME_UID RUNTIME_GID DOCKER_GID; do
@@ -67,6 +67,19 @@ if [[ "$required_missing" -eq 0 ]]; then
   ok "required .env keys non-empty"
 fi
 
+for key in ADMIN_TOKEN RESOURCE_WEBHOOK_TOKEN STATUS_WEBHOOK_TOKEN; do
+  value="${!key:-}"
+  if [[ -n "$value" && "${#value}" -lt 16 ]]; then
+    die "$key must be at least 16 bytes"
+  fi
+done
+
+if [[ -n "${COMPOSE_PROFILES:-}" ]]; then
+  die "COMPOSE_PROFILES must be empty; this release defines no optional profiles"
+else
+  ok "COMPOSE_PROFILES empty"
+fi
+
 : "${MIN_NCPU:=1}"
 : "${MIN_MEM_AVAILABLE_MB:=512}"
 : "${MAX_LOAD_PER_CORE:=4.0}"
@@ -74,6 +87,7 @@ fi
 : "${MAX_INODE_USE_PCT:=90}"
 : "${CHECK_INTERVAL:=30}"
 : "${ALERT_COOLDOWN:=600}"
+: "${RESOURCE_RECOVERY_SAMPLES:=3}"
 : "${CPU_WARN_PCT:=70}"
 : "${CPU_CRIT_PCT:=90}"
 : "${MEM_WARN_PCT:=80}"
@@ -126,6 +140,7 @@ check_monitor_thresholds() {
   else
     ok "ALERT_COOLDOWN=${cooldown}s"
   fi
+  check_uint_range "RESOURCE_RECOVERY_SAMPLES" "$RESOURCE_RECOVERY_SAMPLES" 1 60
 
   awk_pair() {
     local name=$1 warn=$2 crit=$3 min=$4 max=$5
@@ -152,12 +167,6 @@ check_monitor_thresholds() {
 
 check_capacity_config
 check_monitor_thresholds
-
-if [[ -n "${COMPOSE_PROFILES:-}" ]]; then
-  die "COMPOSE_PROFILES must be empty; this release defines no optional profiles"
-else
-  ok "COMPOSE_PROFILES empty"
-fi
 
 if [[ -n "${HOST_NCPU:-}" ]]; then
   check_uint_range "HOST_NCPU" "$HOST_NCPU" 0 1048576
@@ -367,21 +376,30 @@ else
   if grep -Eqi 'api\.telegram\.org/bot[0-9]+:[A-Za-z0-9_-]+' local/general-webhook.yaml; then
     die "local/general-webhook.yaml embeds a Telegram bot token in a URL"
   fi
-  if grep -Eq 'name:[[:space:]]*container-log' local/general-webhook.yaml; then
-    die "local/general-webhook.yaml defines container-log; log shipping is out of scope — remove it"
-  fi
   routing_out="$(python3 -c '
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 values = re.findall(r"(?m)^[ \t]*-[ \t]+name:[ \t]*([^#\r\n]+)", text)
 names = [value.strip().strip("\"").strip(chr(39)) for value in values]
-expected = ["container-resource", "container-status"]
-if sorted(names) != sorted(expected) or len(names) != len(expected):
+allowed = {"container-resource", "container-status"}
+have = set(names)
+if have != allowed or len(names) != len(have):
     print("sources=" + ",".join(names), file=sys.stderr)
+    sys.exit(1)
+required_fragments = {
+    "ADMIN_TOKEN": "admin token",
+    "${secret:TG_BOT_TOKEN}": "durable Telegram secret reference",
+    "${event:category}": "explicit event reference",
+    "url_allowlist:": "Telegram URL allowlist",
+    "retain_payload: false": "payload retention policy",
+}
+missing_fragments = [label for fragment, label in required_fragments.items() if fragment not in text]
+if missing_fragments:
+    print("missing hardened config: " + ", ".join(missing_fragments), file=sys.stderr)
     sys.exit(1)
 print("sources=" + ",".join(sorted(names)))
 ' local/general-webhook.yaml)" || {
-    die "local/general-webhook.yaml must define exactly container-resource and container-status sources"
+    die "local/general-webhook.yaml must define the fixed sources and hardened Webhook settings"
     routing_out=""
   }
   if [[ "$routing_out" == sources=* ]]; then
@@ -394,89 +412,7 @@ check_compose_json_policy() {
   local json=$2
   local policy_out
 
-  policy_out="$(printf '%s' "$json" | python3 -c '
-import json, sys
-data = json.load(sys.stdin)
-services = data.get("services") or {}
-errors = []
-proxy = "docker-api-proxy"
-required = {"general-webhook", "docker-api-proxy", "docker-status-monitor"}
-
-missing = sorted(required - set(services))
-if missing:
-    errors.append("missing services: " + ", ".join(missing))
-unexpected = sorted(set(services) - required)
-if unexpected:
-    errors.append("unexpected services: " + ", ".join(unexpected))
-
-extra_logs = [n for n in services if "fluent" in n.lower() or n.endswith("-log")]
-if extra_logs:
-    errors.append("log shipper services must not be present: " + ", ".join(extra_logs))
-
-expected_networks = {
-    "general-webhook": {"monitor-internal", "runtime-egress"},
-    "docker-api-proxy": {"docker-observe"},
-    "docker-status-monitor": {"monitor-internal", "docker-observe"},
-}
-for name, svc in services.items():
-    if svc.get("ports"):
-        errors.append(f"{name}: host ports defined")
-    if (svc.get("network_mode") or "") == "host":
-        errors.append(f"{name}: network_mode host forbidden")
-    if svc.get("read_only") is not True:
-        errors.append(f"{name}: read_only must be true")
-    if "ALL" not in set(svc.get("cap_drop") or []):
-        errors.append(f"{name}: cap_drop ALL missing")
-    if "no-new-privileges:true" not in set(svc.get("security_opt") or []):
-        errors.append(f"{name}: no-new-privileges missing")
-    user = str(svc.get("user") or "")
-    if not user or user.split(":", 1)[0] == "0":
-        errors.append(f"{name}: explicit non-root user required")
-    actual_networks = set(svc.get("networks") or {})
-    if name in expected_networks and actual_networks != expected_networks[name]:
-        errors.append(
-            f"{name}: networks={sorted(actual_networks)} want={sorted(expected_networks[name])}"
-        )
-
-sock_services = []
-for name, svc in services.items():
-    for vol in svc.get("volumes") or []:
-        source = ""
-        if isinstance(vol, str):
-            source = vol.split(":", 1)[0]
-        elif isinstance(vol, dict):
-            source = vol.get("source") or ""
-        if source.rstrip("/").endswith("docker.sock"):
-            sock_services.append(name)
-            if isinstance(vol, dict) and not vol.get("read_only"):
-                errors.append(f"{name}: docker.sock mount must be read_only")
-        normalized = source.rstrip("/")
-        if normalized == "/var/log" or normalized.startswith("/var/log/"):
-            errors.append(f"{name}: host log mount forbidden: {source}")
-        if normalized == "/var/lib/docker/containers" or normalized.startswith("/var/lib/docker/containers/"):
-            errors.append(f"{name}: Docker container log mount forbidden: {source}")
-
-if proxy not in sock_services:
-    errors.append("docker-api-proxy does not mount docker.sock")
-extras = sorted({s for s in sock_services if s != proxy})
-if extras:
-    errors.append("non-proxy services mount docker.sock: " + ", ".join(extras))
-
-networks = data.get("networks") or {}
-if not (networks.get("monitor-internal") or {}).get("external"):
-    errors.append("monitor-internal must be external")
-if not (networks.get("docker-observe") or {}).get("internal"):
-    errors.append("docker-observe must be internal")
-if (networks.get("runtime-egress") or {}).get("internal"):
-    errors.append("runtime-egress must permit egress")
-
-print("services=" + ",".join(sorted(services)))
-if errors:
-    for e in errors:
-        print("ERR:" + e, file=sys.stderr)
-    sys.exit(1)
-print("policy=ok")
-')" || {
+  policy_out="$(printf '%s' "$json" | python3 "${ROOT}/bin/runtime-compose-policy.py")" || {
     die "compose JSON policy checks failed (${label})"
     return
   }

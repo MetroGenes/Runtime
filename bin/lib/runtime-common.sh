@@ -10,6 +10,7 @@ RUNTIME_DOTENV_ALLOWLIST=(
   TG_CHAT_ID
   TG_TOPIC_ID
   TG_BOT_TOKEN
+  ADMIN_TOKEN
   RESOURCE_WEBHOOK_TOKEN
   STATUS_WEBHOOK_TOKEN
   COMPOSE_PROFILES
@@ -32,6 +33,7 @@ RUNTIME_DOTENV_ALLOWLIST=(
   DISK_CRIT_PCT
   CHECK_INTERVAL
   ALERT_COOLDOWN
+  RESOURCE_RECOVERY_SAMPLES
   MONITOR_LABEL
   MONITOR_EXCLUDE
   HOST_NCPU
@@ -244,6 +246,9 @@ runtime_dotenv_set_key() {
     runtime_die "invalid dotenv key: $key"
   fi
   if [[ "$value" =~ [\$\`\;\|\&\<\>\(\)\{\}\"\'] ]]; then
+    runtime_die "refusing to write unsafe value for $key"
+  fi
+  if [[ "$value" == *\\* || "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
     runtime_die "refusing to write unsafe value for $key"
   fi
 

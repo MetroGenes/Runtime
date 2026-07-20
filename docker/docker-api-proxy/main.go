@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -9,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -18,7 +23,18 @@ import (
 var (
 	reVersioned = regexp.MustCompile(`^(/v[0-9]+(?:\.[0-9]+)?)?`)
 	reContainer = regexp.MustCompile(`^/containers/[A-Za-z0-9_.-]+/(json|stats)$`)
+	reInspect   = regexp.MustCompile(`^/containers/[A-Za-z0-9_.-]+/json$`)
 )
+
+const maxInspectResponseBytes = 4 << 20
+
+var runtimeLabelAllowlist = map[string]struct{}{
+	monitorLabelDefault:               {},
+	"io.metrogenes.runtime.service":   {},
+	"io.metrogenes.runtime.lifecycle": {},
+}
+
+const monitorLabelDefault = "io.metrogenes.runtime.monitor"
 
 func stripAPIVersion(path string) string {
 	loc := reVersioned.FindStringIndex(path)
@@ -51,6 +67,70 @@ func allowed(method, rawURL string) bool {
 	return reContainer.MatchString(path)
 }
 
+func isInspectRequest(method, rawURL string) bool {
+	if method != http.MethodGet {
+		return false
+	}
+	path := rawURL
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		path = path[:i]
+	}
+	return reInspect.MatchString(stripAPIVersion(path))
+}
+
+type inspectProjection struct {
+	State struct {
+		Status    string `json:"Status"`
+		OOMKilled bool   `json:"OOMKilled"`
+		Health    *struct {
+			Status string `json:"Status"`
+		} `json:"Health,omitempty"`
+	} `json:"State"`
+	HostConfig struct {
+		NanoCpus int64 `json:"NanoCpus"`
+		Memory   int64 `json:"Memory"`
+	} `json:"HostConfig"`
+	Config struct {
+		Labels map[string]string `json:"Labels"`
+	} `json:"Config"`
+}
+
+func projectInspectResponse(resp *http.Response) error {
+	if resp == nil || resp.Request == nil || !isInspectRequest(resp.Request.Method, resp.Request.URL.RequestURI()) || resp.StatusCode >= 300 {
+		return nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxInspectResponseBytes+1))
+	_ = resp.Body.Close()
+	if err != nil {
+		return fmt.Errorf("read inspect response: %w", err)
+	}
+	if len(body) > maxInspectResponseBytes {
+		return fmt.Errorf("inspect response exceeds %d bytes", maxInspectResponseBytes)
+	}
+	var projected inspectProjection
+	if err := json.Unmarshal(body, &projected); err != nil {
+		return fmt.Errorf("decode inspect response: %w", err)
+	}
+	filteredLabels := make(map[string]string)
+	for key, value := range projected.Config.Labels {
+		if _, ok := runtimeLabelAllowlist[key]; ok {
+			filteredLabels[key] = value
+		}
+	}
+	projected.Config.Labels = filteredLabels
+	body, err = json.Marshal(projected)
+	if err != nil {
+		return fmt.Errorf("encode inspect projection: %w", err)
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	resp.ContentLength = int64(len(body))
+	resp.TransferEncoding = nil
+	resp.Header.Set("Content-Type", "application/json")
+	resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
+	resp.Header.Del("Transfer-Encoding")
+	return nil
+}
+
 func main() {
 	sock := getenv("DOCKER_SOCKET", "/var/run/docker.sock")
 	listen := getenv("LISTEN_ADDR", ":2375")
@@ -72,7 +152,8 @@ func main() {
 				req.Header.Del("X-Forwarded-For")
 			}
 		},
-		Transport: transport,
+		Transport:      transport,
+		ModifyResponse: projectInspectResponse,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			log.Printf("proxy error: %v", err)
 			http.Error(w, "bad gateway", http.StatusBadGateway)

@@ -23,10 +23,14 @@ type dockerEvent struct {
 		ID         string            `json:"ID"`
 		Attributes map[string]string `json:"Attributes"`
 	} `json:"Actor"`
-	Time int64 `json:"time"`
+	Time     int64 `json:"time"`
+	TimeNano int64 `json:"timeNano"`
 }
 
-const dockerEventCursorKey = "docker-events.since"
+const (
+	dockerEventCursorKey       = "docker-events.since-nano"
+	legacyDockerEventCursorKey = "docker-events.since"
+)
 
 // watchDockerEvents consumes GET /events as NDJSON so destroy (and other
 // lifecycle) notifications are not lost when polling containers/json.
@@ -42,9 +46,12 @@ func watchDockerEvents(ctx context.Context, postClient *http.Client, cfg config)
 		if ctx.Err() != nil {
 			return
 		}
-		err := consumeEventsOnce(ctx, streamClient, postClient, cfg, &since)
+		readAny, err := consumeEventsOnce(ctx, streamClient, postClient, cfg, &since)
 		if ctx.Err() != nil {
 			return
+		}
+		if readAny {
+			backoff = time.Second
 		}
 		log.Printf("docker events stream ended: %v; reconnect in %s", err, backoff)
 		timer := time.NewTimer(backoff)
@@ -54,36 +61,47 @@ func watchDockerEvents(ctx context.Context, postClient *http.Client, cfg config)
 			return
 		case <-timer.C:
 		}
-		if backoff < 30*time.Second {
-			backoff *= 2
-		}
+		backoff = nextEventBackoff(backoff, readAny)
 	}
 }
 
-func consumeEventsOnce(ctx context.Context, streamClient, postClient *http.Client, cfg config, since *int64) error {
+func nextEventBackoff(current time.Duration, readAny bool) time.Duration {
+	if readAny {
+		return time.Second
+	}
+	if current < 30*time.Second {
+		return current * 2
+	}
+	return current
+}
+
+func consumeEventsOnce(ctx context.Context, streamClient, postClient *http.Client, cfg config, since *int64) (bool, error) {
 	q := url.Values{}
 	q.Set("filters", `{"type":["container"]}`)
 	if *since > 0 {
-		q.Set("since", strconv.FormatInt(*since, 10))
+		q.Set("since", formatDockerEventSince(*since))
 	}
 	eventsURL := cfg.dockerAPI + "/events?" + q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, eventsURL, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	resp, err := streamClient.Do(req)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("events status %s", resp.Status)
+		return false, fmt.Errorf("events status %s", resp.Status)
 	}
+	markEventsConnected()
+	defer markEventsDisconnected()
 
 	sc := bufio.NewScanner(resp.Body)
 	buf := make([]byte, 0, 64*1024)
 	sc.Buffer(buf, 1024*1024)
 
+	readAny := false
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -95,36 +113,59 @@ func consumeEventsOnce(ctx context.Context, streamClient, postClient *http.Clien
 			continue
 		}
 		if !handleDockerEvent(ctx, postClient, cfg, ev) {
-			// Docker's `since` boundary is inclusive. On the first failed
-			// event, seed the cursor with its timestamp so reconnect replays it.
-			if *since == 0 && ev.Time > 0 {
-				*since = ev.Time
+			// Docker's `since` boundary is inclusive. Persist the failed event's
+			// exact timestamp so reconnect replays it without replaying older events.
+			if eventTime := dockerEventTimeNano(ev); eventTime > 0 {
+				*since = eventTime
 				writeDockerEventCursor(cfg, *since)
 			}
-			return fmt.Errorf("event delivery failed action=%s container=%s", ev.Action, ev.Actor.Attributes["name"])
+			return readAny, fmt.Errorf("event delivery failed action=%s container=%s", ev.Action, ev.Actor.Attributes["name"])
 		}
-		if ev.Time > *since {
-			*since = ev.Time
+		readAny = true
+		markEventsHealthy()
+		if eventTime := dockerEventTimeNano(ev); eventTime > 0 && eventTime < int64(^uint64(0)>>1) {
+			*since = eventTime + 1
 			writeDockerEventCursor(cfg, *since)
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return err
+		return readAny, err
 	}
-	return fmt.Errorf("events EOF")
+	return readAny, fmt.Errorf("events EOF")
 }
 
 func readDockerEventCursor(cfg config) int64 {
 	value := readPlainState(cfg, dockerEventCursorKey)
 	since, err := strconv.ParseInt(value, 10, 64)
-	if err != nil || since < 0 {
+	if err == nil && since >= 0 {
+		return since
+	}
+	legacy := readPlainState(cfg, legacyDockerEventCursorKey)
+	legacySeconds, err := strconv.ParseInt(legacy, 10, 64)
+	if err != nil || legacySeconds <= 0 || legacySeconds > int64(^uint64(0)>>1)/int64(time.Second) {
 		return 0
 	}
-	return since
+	return legacySeconds * int64(time.Second)
 }
 
 func writeDockerEventCursor(cfg config, since int64) {
 	writePlainState(cfg, dockerEventCursorKey, strconv.FormatInt(since, 10))
+}
+
+func dockerEventTimeNano(ev dockerEvent) int64 {
+	if ev.TimeNano > 0 {
+		return ev.TimeNano
+	}
+	if ev.Time <= 0 || ev.Time > int64(^uint64(0)>>1)/int64(time.Second) {
+		return 0
+	}
+	return ev.Time * int64(time.Second)
+}
+
+func formatDockerEventSince(sinceNano int64) string {
+	seconds := sinceNano / int64(time.Second)
+	nanoseconds := sinceNano % int64(time.Second)
+	return fmt.Sprintf("%d.%09d", seconds, nanoseconds)
 }
 
 func handleDockerEvent(ctx context.Context, client *http.Client, cfg config, ev dockerEvent) bool {
@@ -168,6 +209,9 @@ func handleDockerEvent(ctx context.Context, client *http.Client, cfg config, ev 
 		key := name + ".lifecycle.destroy"
 		if emitOneShotStatus(ctx, client, cfg, key, service, name, "destroy", "warn", now, "container destroyed") {
 			_ = os.Remove(plainStatePath(cfg, "lifecycle."+name))
+			// Resource alerts arm on a live container; destroy must recover them or
+			// *.active.state files linger forever (poller never samples a gone container).
+			recoverContainerAlerts(ctx, client, cfg, service, name, now, "container destroyed")
 			return true
 		}
 		return false

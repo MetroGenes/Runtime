@@ -7,6 +7,12 @@
 
 server:
   addr: ":8080"
+  max_in_flight: 16
+  max_in_flight_bytes: 33554432
+
+admin:
+  header: Authorization
+  token: ${ADMIN_TOKEN}
 
 log:
   level: "info"
@@ -14,12 +20,15 @@ log:
 store:
   path: "data/webhook.db"
   retention: 720h
-  retain_payload: true
+  retain_payload: false
 
 queue:
   workers: 4
   buffer: 256
-  max_retries: 3
+  max_retries: 2
+  retry_base: 1s
+  max_retry_delay: 15m
+  max_retry_age: 24h
 
 sources:
   # Core: docker-status-monitor resource alerts
@@ -40,15 +49,17 @@ sources:
     rules: []
     actions:
       - type: http
-        url: "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage"
+        url: "https://api.telegram.org/bot${secret:TG_BOT_TOKEN}/sendMessage"
         method: POST
+        url_allowlist:
+          - "api.telegram.org"
         headers:
           Content-Type: application/json
         body: |
           {
-            "chat_id": "${TG_CHAT_ID}",
-            "message_thread_id": ${TG_TOPIC_ID},
-            "text": "🖥 [${HOST_LABEL}][${category}][${severity}] ${service} ${metric}\ncontainer: ${container}\n${message}\nobserved_at: ${observed_at}\ndedupe: ${dedupe_key}"
+            "chat_id": "${secret:TG_CHAT_ID}",
+            "message_thread_id": ${secret:TG_TOPIC_ID},
+            "text": "🖥 [${secret:HOST_LABEL}][${event:category}][${event:severity}] ${event:service} ${event:metric}\ncontainer: ${event:container}\n${event:message}\nobserved_at: ${event:observed_at}\ndedupe: ${event:dedupe_key}"
           }
 
   # Core: docker-status-monitor lifecycle / health / OOM
@@ -69,13 +80,15 @@ sources:
     rules: []
     actions:
       - type: http
-        url: "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage"
+        url: "https://api.telegram.org/bot${secret:TG_BOT_TOKEN}/sendMessage"
         method: POST
+        url_allowlist:
+          - "api.telegram.org"
         headers:
           Content-Type: application/json
         body: |
           {
-            "chat_id": "${TG_CHAT_ID}",
-            "message_thread_id": ${TG_TOPIC_ID},
-            "text": "🖥 [${HOST_LABEL}][${category}][${severity}] ${service} ${event}\ncontainer: ${container}\n${message}\nobserved_at: ${observed_at}\ndedupe: ${dedupe_key}"
+            "chat_id": "${secret:TG_CHAT_ID}",
+            "message_thread_id": ${secret:TG_TOPIC_ID},
+            "text": "🖥 [${secret:HOST_LABEL}][${event:category}][${event:severity}] ${event:service} ${event:event}\ncontainer: ${event:container}\n${event:message}\nobserved_at: ${event:observed_at}\ndedupe: ${event:dedupe_key}"
           }

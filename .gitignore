@@ -5,6 +5,9 @@
 local/
 !local.example/
 
+# Local review artifacts
+REVIEW*.md
+
 # Runtime data and backups
 data/
 *.db
@@ -22,3 +25,5 @@ backups/
 .idea/
 .vscode/
 *.log
+__pycache__/
+*.pyc

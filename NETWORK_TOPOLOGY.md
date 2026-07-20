@@ -137,6 +137,7 @@ App containers
 | 根文件系统 | read-only | read-only | read-only |
 
 `docker.sock:ro` 只限制挂载点的文件系统操作，不能限制 Docker API 方法。Proxy 的 HTTP method/path allowlist 才是真正的 Docker 权限边界。
+若 Proxy 进程本身被攻破，进程仍可直接使用 Socket；allowlist 只约束经过其 HTTP handler 的请求，因此 Proxy 镜像、依赖和网络成员仍必须视为高敏边界。
 
 ## 6. Docker API allowlist
 
@@ -163,6 +164,8 @@ DENY   /networks/*
 DENY   /plugins/*
 DENY   /swarm/*
 ```
+
+`/containers/{id}/json` 不透传 Docker 原始响应：Proxy 只返回 monitor 所需的运行状态、CPU/内存限制及三个 Runtime label，明确剥离 `Config.Env`、命令和挂载。容器列表、events 和 stats 仍会暴露容器名称、labels 与资源/生命周期元数据，因此不得把 Secret 放入 label；这是观察平面的剩余信息风险，但不包含 inspect 环境变量。
 
 每次变更必须同时验证：
 
@@ -210,9 +213,9 @@ labels:
 
 `monitor=true` 是主 opt-in，lifecycle 默认随之启用；只有显式设置 `io.metrogenes.runtime.lifecycle=false` 才关闭 start/restart/die/destroy/health/OOM。示例保留显式 `true` 以声明 App 预期。
 
-当前轮询观察仍存在于 Docker 列表中的 running、exited、restarting、health 和 OOM 状态；同时通过 Proxy 持续消费 Docker `/events`，补充 start、restart、die、OOM、health 与容器删除后的 `destroy` 事件。重放时间戳持久化在 monitor 状态目录；事件流断开后按该时间戳退避重连，投递失败时保留失败事件作为重放边界。轮询继续作为仍存容器的状态与资源兜底；`destroy` 路径有成功投递、失败保留状态和重放的单元测试。
+当前轮询观察仍存在于 Docker 列表中的 running、exited、restarting、health 和 OOM 状态；同时通过 Proxy 持续消费 Docker `/events`，补充 start、restart、die、OOM、health 与容器删除后的 `destroy` 事件。重放游标使用 `timeNano`，成功后推进 1ns，投递失败时保留失败事件作为包含式重放边界；旧秒级游标自动迁移。成功读取事件会把退避复位到 1s，healthcheck 同时要求轮询新鲜且 events 流已连接。
 
-warn、critical、冷却、严重度升级和 recovery 的持久状态属于 P3 生产验收项，在状态机测试通过前不能把“容器仍运行”视为监控健康。
+warn、critical、冷却、严重度升级和 recovery 计数均持久化。CPU/MEM/DISK/LOAD 默认连续三个健康采样才恢复；destroy/孤儿对账立即清理 CPU、MEM、health 和 OOM 活跃状态。
 
 ## 9. 未来日志扩展端口（当前未实现）
 
@@ -312,8 +315,8 @@ App 只获得 Webhook 内网可达性，不获得 Docker observe 或公网能力
 5. `.env` 权限不宽于 `0600`，且不执行 dotenv；
 6. 数据路径位于 `RUNTIME_DATA_ROOT` 下，目录 owner/mode 正确；
 7. `monitor-internal` 存在且 `Internal=true`；
-8. Compose 没有 HostPort 或 `network_mode: host`，且各服务满足 non-root、read-only、drop ALL、no-new-privileges 与固定网络成员关系；
-9. 只有 API Proxy 以只读 bind 挂载 Docker Socket；
+8. Compose 没有 HostPort、`network_mode: host`、`pid: host`、`ipc: host` 或 privileged，且各服务满足 non-root、read-only、drop ALL、no-new-privileges 与固定网络成员关系；
+9. 只有 API Proxy 以精确、只读 bind 挂载 Docker Socket；禁止通过 `/run`、`/var/run` 或宿主根目录旁路；
 10. 当前 Compose 只有三个核心服务，不包含日志采集 service 或宿主日志挂载；
 11. 本机 Webhook 路由配置只使用环境 Secret 引用，且 source 恰为 `container-resource`、`container-status`；
 12. General Webhook checkout、Runtime gitlink 与兼容性表 revision 一致，并输出完整 Runtime/Webhook revision 供部署记录保存。

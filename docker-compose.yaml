@@ -57,6 +57,7 @@ services:
       TG_CHAT_ID: ${TG_CHAT_ID:?set TG_CHAT_ID in .env}
       TG_TOPIC_ID: ${TG_TOPIC_ID:?set TG_TOPIC_ID in .env}
       TG_BOT_TOKEN: ${TG_BOT_TOKEN:?set TG_BOT_TOKEN in .env}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN in .env}
       RESOURCE_WEBHOOK_TOKEN: ${RESOURCE_WEBHOOK_TOKEN:?set RESOURCE_WEBHOOK_TOKEN in .env}
       STATUS_WEBHOOK_TOKEN: ${STATUS_WEBHOOK_TOKEN:?set STATUS_WEBHOOK_TOKEN in .env}
       RUNTIME_GIT_COMMIT: ${RUNTIME_GIT_COMMIT:-unknown}
@@ -171,6 +172,7 @@ services:
       DISK_CRIT_PCT: ${DISK_CRIT_PCT:-95}
       CHECK_INTERVAL: ${CHECK_INTERVAL:-30}
       ALERT_COOLDOWN: ${ALERT_COOLDOWN:-600}
+      RESOURCE_RECOVERY_SAMPLES: ${RESOURCE_RECOVERY_SAMPLES:-3}
       MONITOR_LABEL: ${MONITOR_LABEL:-io.metrogenes.runtime.monitor}
       MONITOR_EXCLUDE: ${MONITOR_EXCLUDE:-runtime-general-webhook,runtime-docker-api-proxy,runtime-docker-status-monitor}
       HOST_NCPU: ${HOST_NCPU:-}

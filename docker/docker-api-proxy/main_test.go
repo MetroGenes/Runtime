@@ -1,7 +1,10 @@
 package main
 
 import (
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -17,6 +20,77 @@ func TestStripAPIVersion(t *testing.T) {
 		if got := stripAPIVersion(input); got != want {
 			t.Errorf("stripAPIVersion(%q)=%q, want %q", input, got, want)
 		}
+	}
+}
+
+func TestProjectInspectResponseKeepsOnlyMonitorFields(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://proxy/v1.45/containers/app/json", nil)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Request:    req,
+		Header:     make(http.Header),
+		Body: io.NopCloser(strings.NewReader(`{
+  "State":{"Status":"running","OOMKilled":false,"Health":{"Status":"healthy"},"ExitCode":0},
+  "HostConfig":{"NanoCpus":500000000,"Memory":134217728,"Binds":["/secret:/secret"]},
+  "Config":{"Env":["TG_BOT_TOKEN=top-secret"],"Labels":{
+    "io.metrogenes.runtime.monitor":"true",
+    "io.metrogenes.runtime.service":"app",
+    "io.metrogenes.runtime.lifecycle":"true",
+    "com.example.secret":"label-secret"
+  }},
+  "Path":"/bin/sh","Args":["--password=secret"],"Mounts":[{"Source":"/host-secret"}]
+}`)),
+	}
+	if err := projectInspectResponse(resp); err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	for _, forbidden := range []string{"TG_BOT_TOKEN", "top-secret", "label-secret", "/bin/sh", "Mounts", "Binds", "ExitCode"} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("projected inspect leaked %q: %s", forbidden, text)
+		}
+	}
+	for _, required := range []string{`"Status":"running"`, `"Status":"healthy"`, `"NanoCpus":500000000`, `"Memory":134217728`, `"io.metrogenes.runtime.service":"app"`} {
+		if !strings.Contains(text, required) {
+			t.Fatalf("projected inspect missing %q: %s", required, text)
+		}
+	}
+	if got := resp.Header.Get("Content-Length"); got == "" {
+		t.Fatal("projected response must set Content-Length")
+	}
+}
+
+func TestProjectInspectResponseLeavesStatsUntouched(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://proxy/containers/app/stats?stream=0", nil)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Request:    req,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(`{"memory_stats":{"usage":1}}`)),
+	}
+	if err := projectInspectResponse(resp); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if got := string(body); got != `{"memory_stats":{"usage":1}}` {
+		t.Fatalf("stats response changed: %s", got)
+	}
+}
+
+func TestProjectInspectResponseRejectsMalformedJSON(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://proxy/containers/app/json", nil)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Request:    req,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(`{"State":`)),
+	}
+	if err := projectInspectResponse(resp); err == nil {
+		t.Fatal("malformed inspect JSON must fail closed")
 	}
 }
 

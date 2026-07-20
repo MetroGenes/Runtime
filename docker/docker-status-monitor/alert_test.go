@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,8 +21,9 @@ func TestValidateConfigRejectsBadInterval(t *testing.T) {
 		memWarn: 80, memCrit: 92,
 		diskWarn: 85, diskCrit: 95,
 		loadWarn: 2, loadCrit: 4,
-		interval: 0,
-		cooldown: 600 * time.Second,
+		interval:        0,
+		cooldown:        600 * time.Second,
+		recoverySamples: 3,
 	}
 	if err := validateConfig(cfg); err == nil {
 		t.Fatal("expected error for CHECK_INTERVAL=0")
@@ -41,11 +44,157 @@ func TestValidateConfigWarnLessThanCrit(t *testing.T) {
 		memWarn: 80, memCrit: 92,
 		diskWarn: 85, diskCrit: 95,
 		loadWarn: 2, loadCrit: 4,
-		interval: 30 * time.Second,
-		cooldown: 600 * time.Second,
+		interval:        30 * time.Second,
+		cooldown:        600 * time.Second,
+		recoverySamples: 3,
 	}
 	if err := validateConfig(cfg); err == nil {
 		t.Fatal("expected warn < crit error")
+	}
+}
+
+func TestReconcileOrphanAlertsClearsGoneContainers(t *testing.T) {
+	var got []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		got = append(got, string(b))
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	cfg := config{
+		stateDir:      dir,
+		cooldown:      time.Minute,
+		resourceURL:   srv.URL,
+		resourceToken: "tok",
+		statusURL:     srv.URL,
+		statusToken:   "tok",
+	}
+	writeActive(cfg, "gone.cpu", "warn")
+	writeActive(cfg, "gone.health", "critical")
+	writeActive(cfg, "gone.oom", "critical")
+	writeActive(cfg, "alive.mem", "warn")
+	seen := map[string]string{"alive": "alive"}
+	reconcileOrphanAlerts(context.Background(), srv.Client(), cfg, seen, time.Now().UTC())
+	if readActive(cfg, "gone.cpu") != "" {
+		t.Fatal("orphan cpu active state should recover")
+	}
+	if readActive(cfg, "gone.health") != "" || readActive(cfg, "gone.oom") != "" {
+		t.Fatal("orphan health/OOM active states should recover")
+	}
+	if readActive(cfg, "alive.mem") != "warn" {
+		t.Fatal("still-listed container must keep active state")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 3 {
+		t.Fatalf("expected three recovery posts, got %v", got)
+	}
+	for _, body := range got {
+		if !strings.Contains(body, `"severity":"recovery"`) {
+			t.Fatalf("expected only recovery posts, got %v", got)
+		}
+	}
+}
+
+func TestContainerCPUPercentNormalizesCapacity(t *testing.T) {
+	if got := containerCPUPercent(2_000_000_000, 0, 4_000_000_000, 0, 4, 0); got != 50 {
+		t.Fatalf("unlimited CPU percent=%v, want 50", got)
+	}
+	if got := containerCPUPercent(500_000_000, 0, 4_000_000_000, 0, 4, 500_000_000); got != 100 {
+		t.Fatalf("quota CPU percent=%v, want 100", got)
+	}
+	if got := containerCPUPercent(10, 20, 100, 90, 4, 0); got != 0 {
+		t.Fatalf("counter reset CPU percent=%v, want 0", got)
+	}
+}
+
+func TestContainerMemoryWorkingSetSubtractsInactiveFile(t *testing.T) {
+	working, inactive := containerMemoryWorkingSet(900, map[string]uint64{"inactive_file": 400})
+	if working != 500 || inactive != 400 {
+		t.Fatalf("cgroup v2 working=%d inactive=%d, want 500/400", working, inactive)
+	}
+	working, inactive = containerMemoryWorkingSet(900, map[string]uint64{"total_inactive_file": 300})
+	if working != 600 || inactive != 300 {
+		t.Fatalf("cgroup v1 working=%d inactive=%d, want 600/300", working, inactive)
+	}
+	working, _ = containerMemoryWorkingSet(100, map[string]uint64{"inactive_file": 200})
+	if working != 100 {
+		t.Fatalf("oversized inactive_file underflowed usage: %d", working)
+	}
+}
+
+func TestResourceRecoveryRequiresConsecutiveHealthySamples(t *testing.T) {
+	var mu sync.Mutex
+	var severities []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var fields map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&fields); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		severities = append(severities, fields["severity"])
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	cfg := config{
+		stateDir:        t.TempDir(),
+		resourceURL:     srv.URL,
+		resourceToken:   "token",
+		cooldown:        time.Hour,
+		recoverySamples: 3,
+	}
+	ctx := context.Background()
+	now := time.Now().UTC()
+	evalResource(ctx, srv.Client(), cfg, "host", "host", "CPU", 75, 70, 90, now, "breach")
+	evalResource(ctx, srv.Client(), cfg, "host", "host", "CPU", 69, 70, 90, now.Add(time.Second), "healthy 1")
+	evalResource(ctx, srv.Client(), cfg, "host", "host", "CPU", 71, 70, 90, now.Add(2*time.Second), "flap")
+	for i := 0; i < 2; i++ {
+		evalResource(ctx, srv.Client(), cfg, "host", "host", "CPU", 60, 70, 90, now.Add(time.Duration(3+i)*time.Second), "healthy")
+	}
+	if got := readActive(cfg, "host.cpu"); got != "warn" {
+		t.Fatalf("alert recovered too early: %q", got)
+	}
+	evalResource(ctx, srv.Client(), cfg, "host", "host", "CPU", 60, 70, 90, now.Add(5*time.Second), "healthy")
+	if got := readActive(cfg, "host.cpu"); got != "" {
+		t.Fatalf("alert did not recover after three healthy samples: %q", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(severities, ",") != "warn,recovery" {
+		t.Fatalf("severities=%v, want [warn recovery]", severities)
+	}
+}
+
+func TestMonitorHealthRequiresPollerAndEventStream(t *testing.T) {
+	now := time.Now()
+	cfg := config{interval: 30 * time.Second}
+	t.Cleanup(func() {
+		lastOKUnix.Store(0)
+		lastEventsOKUnix.Store(0)
+		eventsConnected.Store(false)
+	})
+	lastOKUnix.Store(now.Unix())
+	lastEventsOKUnix.Store(now.Unix())
+	eventsConnected.Store(false)
+	if ok, status := monitorHealth(now, cfg); ok || status != "events disconnected" {
+		t.Fatalf("disconnected events health=%v %q", ok, status)
+	}
+	eventsConnected.Store(true)
+	if ok, status := monitorHealth(now, cfg); !ok || status != "ok" {
+		t.Fatalf("healthy monitor=%v %q", ok, status)
+	}
+	lastOKUnix.Store(now.Add(-2 * time.Minute).Unix())
+	if ok, status := monitorHealth(now, cfg); ok || status != "poller stale" {
+		t.Fatalf("stale poller health=%v %q", ok, status)
 	}
 }
 

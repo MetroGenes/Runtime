@@ -3,7 +3,7 @@
 > 版本：0.2
 > 日期：2026-07-18
 > 当前平台：Debian 12（bookworm）
-> 状态：核心性能监控已实现，正在修复审查问题并完成生产验收；日志采集当前不实现，只保留供应商中立的扩展契约。
+> 状态：核心性能监控审查整改已落地，正在完成生产验收；日志采集当前不实现，只保留供应商中立的扩展契约。
 
 ## 0. 目标
 
@@ -245,8 +245,8 @@ labels:
 | --- | --- | --- |
 | P0 设计与权责 | 已完成，本文持续维护 | 仓库、配置、网络、通知和多级责任边界。 |
 | P1 仓库与 Compose 骨架 | 已完成 | Git 仓库、submodule、三服务 Compose、Dockerfile 和本机配置模型。 |
-| P2 General Webhook 基线 | 已固定 | 使用兼容性表记录的上游 revision；后续通用增强独立升级。 |
-| P3 核心性能监控 | 实现完成，验收中 | 修复审查高严重度问题后，重新验证资源计算、状态机、重试和 recovery。 |
+| P2 General Webhook 基线 | 已固定 | 使用兼容性表记录的 durable-delivery revision；后续通用增强独立升级。 |
+| P3 核心性能监控 | 整改完成，验收中 | 已修复资源计算、状态机、事件健康和 recovery；等待受控压测与 canary。 |
 | P4 当前主机灰度 | 进行中 | Debian 12 真实 build/up、网络负向测试、受控压测和 Telegram canary。 |
 | P5 日志扩展 | 未排期 | 先 ADR 和供应商中立契约验收，再选择实现；不影响核心 Runtime。 |
 | P6 生产与新机器复用 | 待 P3/P4 通过 | 版本记录、备份、回滚、首次安装和迁移窗口。 |
@@ -255,7 +255,7 @@ P3 生产门槛：
 
 1. 告警、冷却、严重度升级和 recovery 状态机有单元测试与真实复现测试；
 2. Webhook 不可用时不会错误确认、长时间压制或产生恢复风暴；
-3. 环境数值配置在启动前验证，错误配置不得形成重启循环；
+3. 环境数值配置由 Doctor 在启动前验证；不得跳过 Doctor 直接 `up`，以免 fail-fast 配置错误形成重启循环；
 4. CPU/MEM 计算通过受控容器压测；
 5. lifecycle/health/OOM 的实现范围与文档一致；
 6. Proxy 正向观察 API 和负向写 API 测试通过；
@@ -313,9 +313,7 @@ Debian 13 支持必须单独完成 Doctor 适配、Docker/cgroup 回归、镜像
 
 当前优先顺序：
 
-1. 修复本轮审查中的高严重度告警状态机和配置校验问题；
-2. 为 Proxy 与 status monitor 增加聚焦单元测试；
-3. 重跑受控 CPU、Webhook 故障、recovery、lifecycle 和权限负向测试；
-4. 使用真实 Bot Token 走完整 `status monitor -> General Webhook -> topic 361` canary；
-5. 在具备 root 权限的 Debian 12 环境执行完整 Bootstrap；
-6. 通过后记录兼容 revision，并进入 P6 灰度发布。
+1. 重跑受控 CPU/MEM、Webhook 故障、三采样 recovery、lifecycle 和权限负向测试；
+2. 使用真实 Bot Token 走完整 `status monitor -> General Webhook -> topic 361` canary；
+3. 在具备 root 权限的 Debian 12 环境执行完整 Bootstrap；
+4. 通过后记录 Runtime release revision，并进入 P6 灰度发布。
