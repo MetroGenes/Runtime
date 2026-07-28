@@ -17,6 +17,8 @@ EXPECTED_NETWORKS = {
     "docker-status-monitor": {"monitor-internal", "docker-observe"},
 }
 DOCKER_SOCKET = "/var/run/docker.sock"
+# Empty-dir bind for DockerRootDir fsprobe (IMPROVEMENT_PLAN P4 / §5 matrix).
+FSPROBE_DOCKER_DATA = "/var/lib/docker/.runtime-fsprobe"
 
 
 def normalize_path(value: str) -> str:
@@ -49,7 +51,9 @@ def validate(data: dict[str, Any]) -> list[str]:
     missing = sorted(REQUIRED_SERVICES - set(services))
     if missing:
         errors.append("missing services: " + ", ".join(missing))
-    unexpected = sorted(set(services) - REQUIRED_SERVICES)
+    # P6: vector is optional, enabled via COMPOSE_PROFILES
+    allowed = REQUIRED_SERVICES | {"vector"}
+    unexpected = sorted(set(services) - allowed)
     if unexpected:
         errors.append("unexpected services: " + ", ".join(unexpected))
 
@@ -62,6 +66,8 @@ def validate(data: dict[str, Any]) -> list[str]:
         errors.append("unsupported log shipper services: " + ", ".join(forbidden_shippers))
 
     for name, service in services.items():
+        if service.get("build") is not None:
+            errors.append(f"{name}: build key forbidden in production compose (use docker-compose.build.yaml)")
         if service.get("ports"):
             errors.append(f"{name}: host ports defined")
         if (service.get("network_mode") or "") == "host":
@@ -117,7 +123,12 @@ def validate(data: dict[str, Any]) -> list[str]:
             if source == "/var/log":
                 errors.append(f"{name}: whole /var/log mount forbidden")
             if source == "/var/lib/docker" or source.startswith("/var/lib/docker/"):
-                errors.append(f"{name}: Docker data mount forbidden: {source_raw}")
+                if source != FSPROBE_DOCKER_DATA:
+                    errors.append(f"{name}: Docker data mount forbidden: {source_raw}")
+                elif name != "docker-status-monitor":
+                    errors.append(f"{name}: fsprobe docker-data mount only allowed on docker-status-monitor")
+                elif not read_only:
+                    errors.append(f"{name}: fsprobe docker-data mount must be read_only")
             if source == "/var/log" or source.startswith("/var/log/"):
                 errors.append(f"{name}: host log mount forbidden: {source_raw}")
 
