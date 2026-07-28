@@ -1,0 +1,54 @@
+# Minimal valid Runtime webhook config for doctor unit tests.
+server:
+  addr: ":8080"
+
+admin:
+  header: Authorization
+  token: ${ADMIN_TOKEN}
+
+log:
+  level: "info"
+
+store:
+  path: "data/webhook.db"
+  retention: 720h
+  retain_payload: false
+
+queue:
+  workers: 4
+  buffer: 256
+
+sources:
+  - name: container-resource
+    auth:
+      type: token
+      header: X-Webhook-Token
+      secret: ${RESOURCE_WEBHOOK_TOKEN}
+    extract:
+      category: "$.category"
+    rules: []
+    actions:
+      - type: http
+        url: "https://api.telegram.org/bot${secret:TG_BOT_TOKEN}/sendMessage"
+        method: POST
+        url_allowlist:
+          - "api.telegram.org"
+        body: |
+          {"text":"[${event:category}]"}
+
+  - name: container-status
+    auth:
+      type: token
+      header: X-Webhook-Token
+      secret: ${STATUS_WEBHOOK_TOKEN}
+    extract:
+      category: "$.category"
+    rules: []
+    actions:
+      - type: http
+        url: "https://api.telegram.org/bot${secret:TG_BOT_TOKEN}/sendMessage"
+        method: POST
+        url_allowlist:
+          - "api.telegram.org"
+        body: |
+          {"text":"[${event:category}]"}

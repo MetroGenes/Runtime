@@ -1,0 +1,40 @@
+# Runtime live-check single source of truth (IMPROVEMENT_PLAN appendix B / NETWORK_TOPOLOGY).
+# Expected network membership is host-perspective; probe containers are excluded by prefix.
+
+networks:
+  monitor-internal: # host Bootstrap owns (§3.1)
+    internal: true
+    members:
+      - runtime-general-webhook
+      - runtime-docker-status-monitor
+      # Conditional: runtime-vector when COMPOSE_PROFILES=log-vector
+  docker-observe: # Runtime Compose owns (§3.2) — live checks by name, not ownership
+    internal: true
+    members:
+      - runtime-docker-api-proxy
+      - runtime-docker-status-monitor
+  runtime-egress:
+    internal: false
+    members:
+      - runtime-general-webhook
+
+socket_allowlist:
+  - runtime-docker-api-proxy
+
+# P6: expected members derived from COMPOSE_PROFILES
+#   log-vector     → runtime-vector joins monitor-internal
+#   log-fluent-bit → runtime-fluent-bit joins monitor-internal
+adapter_profiles:
+  log-vector:
+    service: runtime-vector
+    networks:
+      - monitor-internal
+  log-fluent-bit:
+    service: runtime-fluent-bit
+    networks:
+      - monitor-internal
+
+# Proxy conformance target (must be on docker-observe).
+conformance:
+  inspect_container: runtime-general-webhook
+  proxy_url: http://docker-api-proxy:2375

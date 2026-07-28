@@ -1,8 +1,8 @@
 # Runtime performance monitoring stack.
 # Networks and permission model: NETWORK_TOPOLOGY.md
 #
-# Default: docker compose up -d --build
-#   general-webhook + docker-api-proxy + docker-status-monitor
+# Deploy: ./bin/runtime-deploy.sh  (doctor → stamp → pull → up -d)
+# Build:  ./bin/runtime-build.sh   (explicit -f docker-compose.build.yaml)
 #
 # Log shipping is intentionally out of scope for this release.
 # See docs/CONTAINER_LOG_CONTRACT.md for a provider-neutral future event shape.
@@ -25,12 +25,6 @@ x-logging-json: &logging-json
 services:
   general-webhook:
     <<: *security-base
-    build:
-      context: .
-      dockerfile: docker/general-webhook/Dockerfile
-      args:
-        WEBHOOK_UID: ${WEBHOOK_UID:-10001}
-        WEBHOOK_GID: ${WEBHOOK_GID:-10001}
     image: ${WEBHOOK_IMAGE:?set WEBHOOK_IMAGE in .env}
     container_name: runtime-general-webhook
     hostname: general-webhook
@@ -70,6 +64,13 @@ services:
         target: /app/data
         bind:
           create_host_path: false
+      # Same file doctor validates — overrides any YAML baked into the image (F6).
+      - type: bind
+        source: ./local/general-webhook.yaml
+        target: /app/configs/webhooks.yaml
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       monitor-internal:
         aliases:
@@ -85,9 +86,6 @@ services:
 
   docker-api-proxy:
     <<: *security-base
-    build:
-      context: .
-      dockerfile: docker/docker-api-proxy/Dockerfile
     image: ${DOCKER_API_PROXY_IMAGE:?set DOCKER_API_PROXY_IMAGE in .env}
     container_name: runtime-docker-api-proxy
     hostname: docker-api-proxy
@@ -135,12 +133,6 @@ services:
 
   docker-status-monitor:
     <<: *security-base
-    build:
-      context: .
-      dockerfile: docker/docker-status-monitor/Dockerfile
-      args:
-        RUNTIME_UID: ${RUNTIME_UID:-10002}
-        RUNTIME_GID: ${RUNTIME_GID:-10002}
     image: ${STATUS_MONITOR_IMAGE:?set STATUS_MONITOR_IMAGE in .env}
     container_name: runtime-docker-status-monitor
     hostname: docker-status-monitor
@@ -178,6 +170,7 @@ services:
       HOST_NCPU: ${HOST_NCPU:-}
       HOST_PROC: /host/proc
       HOST_DATA_PATH: /host/runtime-data
+      DISK_PROBE_PATHS: rootfs:/host/fsprobe/rootfs,docker-data:/host/fsprobe/docker-data
       STATE_DIR: /var/lib/runtime-status
       HEALTH_ADDR: ":8081"
     volumes:
@@ -205,6 +198,17 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # fsprobe: statfs of these paths reports rootfs / DockerRootDir usage (§5 / P4).
+      - type: bind
+        source: /etc/os-release
+        target: /host/fsprobe/rootfs
+        read_only: true
+      - type: bind
+        source: /var/lib/docker/.runtime-fsprobe
+        target: /host/fsprobe/docker-data
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       monitor-internal:
       docker-observe:
@@ -221,6 +225,69 @@ services:
       timeout: 5s
       retries: 5
       start_period: 45s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+  # Optional log adapter (Vector) — enabled via COMPOSE_PROFILES=log-vector
+  vector:
+    <<: *security-base
+    image: ${VECTOR_IMAGE:?set VECTOR_IMAGE in .env}
+    container_name: runtime-vector
+    hostname: vector
+    user: "${RUNTIME_UID:-10002}:${RUNTIME_GID:-10002}"
+    restart: unless-stopped
+    init: true
+    profiles: ["log-vector"]
+    cpus: "${VECTOR_CPU_LIMIT:-0.10}"
+    mem_limit: "${VECTOR_MEMORY_LIMIT:-128m}"
+    memswap_limit: "${VECTOR_MEMORY_SWAP_LIMIT:-128m}"
+    mem_reservation: "${VECTOR_MEMORY_RESERVATION:-32m}"
+    pids_limit: ${VECTOR_PIDS_LIMIT:-64}
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      HOST_LABEL: ${HOST_LABEL:?set HOST_LABEL in .env}
+      DOCKER_API: http://docker-api-proxy:2375
+      LOG_WEBHOOK_URL: http://general-webhook:8080/webhook/container-log
+      LOG_WEBHOOK_TOKEN: ${LOG_WEBHOOK_TOKEN:?set LOG_WEBHOOK_TOKEN in .env}
+      VECTOR_CONFIG_DIR: /etc/vector
+    volumes:
+      - type: bind
+        source: ${VECTOR_DATA_DIR:?set VECTOR_DATA_DIR in .env}
+        target: /var/lib/vector
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./local/vector/vector.yaml
+        target: /etc/vector/vector.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /tmp/runtime-canary-logs
+        target: /var/log/runtime-inputs/canary
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      monitor-internal:
+    expose:
+      - "8686"
+    depends_on:
+      docker-api-proxy:
+        condition: service_healthy
+      general-webhook:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8686/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     logging:
       driver: json-file
       options:

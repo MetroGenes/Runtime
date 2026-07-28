@@ -1,0 +1,25 @@
+# Build overlay only. Production deploy uses docker-compose.yaml (image: digest/tag).
+# Usage: ./bin/runtime-build.sh
+#   or: docker compose -f docker-compose.yaml -f docker-compose.build.yaml build
+
+services:
+  general-webhook:
+    build:
+      context: .
+      dockerfile: docker/general-webhook/Dockerfile
+      args:
+        WEBHOOK_UID: ${WEBHOOK_UID:-10001}
+        WEBHOOK_GID: ${WEBHOOK_GID:-10001}
+
+  docker-api-proxy:
+    build:
+      context: .
+      dockerfile: docker/docker-api-proxy/Dockerfile
+
+  docker-status-monitor:
+    build:
+      context: .
+      dockerfile: docker/docker-status-monitor/Dockerfile
+      args:
+        RUNTIME_UID: ${RUNTIME_UID:-10002}
+        RUNTIME_GID: ${RUNTIME_GID:-10002}

@@ -26,12 +26,37 @@ need_cmd python3
 need_cmd realpath
 need_cmd awk
 need_cmd df
+need_cmd sha256sum
+
+if ! python3 -c 'import yaml' >/dev/null 2>&1; then
+  die "python3-yaml required (Debian: apt install python3-yaml)"
+else
+  ok "python3-yaml available"
+fi
 
 if ! docker compose version >/dev/null 2>&1; then
   die "docker compose plugin required"
 else
   ok "docker compose $(docker compose version --short 2>/dev/null || echo present)"
 fi
+
+LIVE_MODE=0
+REPORT_MODE=0
+for arg in "$@"; do
+  case "$arg" in
+    --live) LIVE_MODE=1 ;;
+    --report) REPORT_MODE=1 ;;
+    -h|--help)
+      echo "usage: $0 [--live] [--report]"
+      exit 0
+      ;;
+    *)
+      die "unknown argument: $arg"
+      echo "doctor failed" >&2
+      exit 1
+      ;;
+  esac
+done
 
 if [[ ! -f .env ]]; then
   die "missing .env"
@@ -75,7 +100,17 @@ for key in ADMIN_TOKEN RESOURCE_WEBHOOK_TOKEN STATUS_WEBHOOK_TOKEN; do
 done
 
 if [[ -n "${COMPOSE_PROFILES:-}" ]]; then
-  die "COMPOSE_PROFILES must be empty; this release defines no optional profiles"
+  case "$COMPOSE_PROFILES" in
+    log-vector|log-fluent-bit)
+      ok "COMPOSE_PROFILES=${COMPOSE_PROFILES}"
+      ;;
+    "")
+      ok "COMPOSE_PROFILES empty"
+      ;;
+    *)
+      die "COMPOSE_PROFILES must be one of: (empty), log-vector, log-fluent-bit (got ${COMPOSE_PROFILES})"
+      ;;
+  esac
 else
   ok "COMPOSE_PROFILES empty"
 fi
@@ -213,23 +248,34 @@ WEBHOOK_DATA_DIR="$(runtime_assert_data_path "$RUNTIME_DATA_ROOT" "$WEBHOOK_DATA
 STATUS_DATA_DIR="$(runtime_assert_data_path "$RUNTIME_DATA_ROOT" "$STATUS_DATA_DIR" "STATUS_DATA_DIR")"
 ok "data paths under RUNTIME_DATA_ROOT"
 
-# --- Debian 12 host capacity (this release only validates Debian 12) ---
+# --- Debian host capacity (Debian 12 certified; others via explicit exemption) ---
+# Never source os-release — parse with grep (dotenv discipline).
+DOCTOR_EXEMPTIONS=()
 check_debian12() {
-  if [[ ! -f /etc/os-release ]]; then
-    die "missing /etc/os-release"
+  local os_release=${RUNTIME_OS_RELEASE:-/etc/os-release}
+  local id version_id version_codename
+  if [[ ! -f "$os_release" ]]; then
+    die "missing $os_release"
     return
   fi
-  # shellcheck disable=SC1091
-  source /etc/os-release
-  if [[ "${ID:-}" != "debian" ]]; then
-    die "unsupported OS ID=${ID:-unknown}; this Runtime release supports Debian 12 only"
+  id="$(grep -E '^ID=' "$os_release" | head -n1 | cut -d= -f2- | tr -d '"')"
+  version_id="$(grep -E '^VERSION_ID=' "$os_release" | head -n1 | cut -d= -f2- | tr -d '"')"
+  version_codename="$(grep -E '^VERSION_CODENAME=' "$os_release" | head -n1 | cut -d= -f2- | tr -d '"')"
+  if [[ "$id" != "debian" ]]; then
+    die "unsupported OS ID=${id:-unknown}; this Runtime release supports Debian only"
     return
   fi
-  if [[ "${VERSION_ID:-}" != "12" ]]; then
-    die "unsupported Debian VERSION_ID=${VERSION_ID:-unknown}; this release is validated for Debian 12 only (13 not yet certified)"
+  if [[ "$version_id" != "12" ]]; then
+    if [[ "${RUNTIME_ALLOW_UNCERTIFIED_OS:-}" == "1" ]]; then
+      warn "uncertified OS Debian ${version_id:-unknown}; RUNTIME_ALLOW_UNCERTIFIED_OS=1 (heartbeat-visible exemption)"
+      DOCTOR_EXEMPTIONS+=("uncertified_os=debian:${version_id:-unknown}")
+      ok "OS Debian ${version_id} (${version_codename:-unknown}; uncertified exemption)"
+    else
+      die "unsupported Debian VERSION_ID=${version_id:-unknown}; set RUNTIME_ALLOW_UNCERTIFIED_OS=1 to proceed with warn"
+    fi
     return
   fi
-  ok "OS Debian ${VERSION_ID} (${VERSION_CODENAME:-bookworm})"
+  ok "OS Debian ${version_id} (${version_codename:-bookworm})"
 }
 
 check_cgroup_v2() {
@@ -376,34 +422,11 @@ else
   if grep -Eqi 'api\.telegram\.org/bot[0-9]+:[A-Za-z0-9_-]+' local/general-webhook.yaml; then
     die "local/general-webhook.yaml embeds a Telegram bot token in a URL"
   fi
-  routing_out="$(python3 -c '
-import re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
-values = re.findall(r"(?m)^[ \t]*-[ \t]+name:[ \t]*([^#\r\n]+)", text)
-names = [value.strip().strip("\"").strip(chr(39)) for value in values]
-allowed = {"container-resource", "container-status"}
-have = set(names)
-if have != allowed or len(names) != len(have):
-    print("sources=" + ",".join(names), file=sys.stderr)
-    sys.exit(1)
-required_fragments = {
-    "ADMIN_TOKEN": "admin token",
-    "${secret:TG_BOT_TOKEN}": "durable Telegram secret reference",
-    "${event:category}": "explicit event reference",
-    "url_allowlist:": "Telegram URL allowlist",
-    "retain_payload: false": "payload retention policy",
-}
-missing_fragments = [label for fragment, label in required_fragments.items() if fragment not in text]
-if missing_fragments:
-    print("missing hardened config: " + ", ".join(missing_fragments), file=sys.stderr)
-    sys.exit(1)
-print("sources=" + ",".join(sorted(names)))
-' local/general-webhook.yaml)" || {
-    die "local/general-webhook.yaml must define the fixed sources and hardened Webhook settings"
-    routing_out=""
-  }
-  if [[ "$routing_out" == sources=* ]]; then
+  routing_out=""
+  if routing_out="$(python3 "${ROOT}/bin/check-webhook-config.py" local/general-webhook.yaml)"; then
     ok "local/general-webhook.yaml ${routing_out}"
+  else
+    die "local/general-webhook.yaml must define the fixed sources and hardened Webhook settings"
   fi
 fi
 
@@ -453,8 +476,65 @@ else
 fi
 ok "RUNTIME_GIT_COMMIT=$runtime_rev GENERAL_WEBHOOK_GIT_COMMIT=$webhook_rev"
 
+# Image supply-chain gate (P5): prefer digest; local/ is transition WARN.
+for img_key in WEBHOOK_IMAGE DOCKER_API_PROXY_IMAGE STATUS_MONITOR_IMAGE; do
+  img_val="${!img_key:-}"
+  if [[ "$img_val" == *@sha256:* ]]; then
+    ok "$img_key digest-pinned"
+  elif [[ "$img_val" == local/* ]]; then
+    warn "$img_key uses local/ prefix (transition; pin @sha256 before cutoff)"
+  elif [[ -n "$img_val" ]]; then
+    warn "$img_key is not digest-pinned ($img_val)"
+  fi
+done
+
+write_doctor_stamp() {
+  local json=$1
+  local stamp="${ROOT}/.doctor.stamp"
+  {
+    printf '%s\n' "$(printf '%s' "$json" | sha256sum | awk '{print $1}')"
+    date +%s
+  } >"$stamp"
+  ok "wrote .doctor.stamp"
+}
+
+# --- live canary (IMPROVEMENT_PLAN P2 / NETWORK_TOPOLOGY §13) ---
+run_live_checks() {
+  local live_script="${ROOT}/bin/runtime-live-checks.sh"
+  if [[ ! -f "$live_script" ]]; then
+    die "live mode requested but ${live_script} is missing"
+    return
+  fi
+  # shellcheck source=runtime-live-checks.sh
+  source "$live_script"
+  runtime_live_checks || die "live checks failed"
+}
+
 if [[ "$fail" -ne 0 ]]; then
   echo "doctor failed" >&2
   exit 1
 fi
+
+if [[ -n "${compose_json:-}" ]]; then
+  write_doctor_stamp "$compose_json"
+fi
+
+if [[ "$LIVE_MODE" -eq 1 ]]; then
+  run_live_checks
+fi
+
+if [[ "$fail" -ne 0 ]]; then
+  echo "doctor failed" >&2
+  exit 1
+fi
+
+if [[ "$REPORT_MODE" -eq 1 ]]; then
+  echo "report: result=pass"
+  if [[ "${#DOCTOR_EXEMPTIONS[@]}" -gt 0 ]]; then
+    echo "report: exemptions=${DOCTOR_EXEMPTIONS[*]}"
+  else
+    echo "report: exemptions=none"
+  fi
+fi
+
 echo "doctor passed"

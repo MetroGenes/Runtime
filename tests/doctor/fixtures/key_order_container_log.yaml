@@ -1,0 +1,65 @@
+# Injects container-log with type: before name: — regex gates miss this; YAML must catch it.
+server:
+  addr: ":8080"
+
+admin:
+  header: Authorization
+  token: ${ADMIN_TOKEN}
+
+store:
+  path: "data/webhook.db"
+  retention: 720h
+  retain_payload: false
+
+sources:
+  - name: container-resource
+    auth:
+      type: token
+      header: X-Webhook-Token
+      secret: ${RESOURCE_WEBHOOK_TOKEN}
+    extract:
+      category: "$.category"
+    rules: []
+    actions:
+      - type: http
+        url: "https://api.telegram.org/bot${secret:TG_BOT_TOKEN}/sendMessage"
+        method: POST
+        url_allowlist:
+          - "api.telegram.org"
+        body: |
+          {"text":"[${event:category}]"}
+
+  - name: container-status
+    auth:
+      type: token
+      header: X-Webhook-Token
+      secret: ${STATUS_WEBHOOK_TOKEN}
+    extract:
+      category: "$.category"
+    rules: []
+    actions:
+      - type: http
+        url: "https://api.telegram.org/bot${secret:TG_BOT_TOKEN}/sendMessage"
+        method: POST
+        url_allowlist:
+          - "api.telegram.org"
+        body: |
+          {"text":"[${event:category}]"}
+
+  - type: token
+    name: container-log
+    auth:
+      type: token
+      header: X-Webhook-Token
+      secret: ${LOG_WEBHOOK_TOKEN}
+    extract:
+      category: "$.category"
+    rules: []
+    actions:
+      - type: http
+        url: "https://api.telegram.org/bot${secret:TG_BOT_TOKEN}/sendMessage"
+        method: POST
+        url_allowlist:
+          - "api.telegram.org"
+        body: |
+          {"text":"[${event:category}]"}
