@@ -119,6 +119,11 @@ fi
 ensure_dir "$WEBHOOK_DATA_DIR" "$WEBHOOK_UID" "$WEBHOOK_GID" 0700
 ensure_dir "$STATUS_DATA_DIR" "$RUNTIME_UID" "$RUNTIME_GID" 0700
 
+# Vector data directory (Phase 6 - optional)
+if [[ -n "${VECTOR_DATA_DIR:-}" ]]; then
+  ensure_dir "$VECTOR_DATA_DIR" "$RUNTIME_UID" "$RUNTIME_GID" 0700
+fi
+
 # Empty marker dir for DockerRootDir fsprobe (zero content exposure).
 fsprobe_dir="/var/lib/docker/.runtime-fsprobe"
 if [[ ! -d "$fsprobe_dir" ]]; then
