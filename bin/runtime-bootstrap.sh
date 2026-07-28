@@ -119,6 +119,15 @@ fi
 ensure_dir "$WEBHOOK_DATA_DIR" "$WEBHOOK_UID" "$WEBHOOK_GID" 0700
 ensure_dir "$STATUS_DATA_DIR" "$RUNTIME_UID" "$RUNTIME_GID" 0700
 
+# Empty marker dir for DockerRootDir fsprobe (zero content exposure).
+fsprobe_dir="/var/lib/docker/.runtime-fsprobe"
+if [[ ! -d "$fsprobe_dir" ]]; then
+  install -d -o root -g root -m 0700 "$fsprobe_dir"
+  echo "created: $fsprobe_dir"
+else
+  echo "ok: $fsprobe_dir"
+fi
+
 if [[ ! -f local/general-webhook.yaml ]]; then
   mkdir -p local
   cp config/general-webhook.yaml.example local/general-webhook.yaml
@@ -128,4 +137,4 @@ fi
 write_docker_gid
 chmod 600 .env
 
-echo "bootstrap complete. Next: ./bin/runtime-doctor.sh && docker compose config -q"
+echo "bootstrap complete. Next: ./bin/runtime-doctor.sh && ./bin/runtime-deploy.sh"
