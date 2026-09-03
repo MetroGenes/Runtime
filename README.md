@@ -14,7 +14,7 @@ Debian 12 单机 Docker 性能监控与通知基础层。发布物是本 Git 仓
 ## 首次部署
 
 ```sh
-git clone --recurse-submodules git@github.com:MetroGenes/Runtime.git /opt/runtime
+git clone git@github.com:MetroGenes/Runtime.git /opt/runtime
 cd /opt/runtime
 cp .env.example .env && chmod 600 .env
 # 编辑 .env：HOST_LABEL、TG_*、ADMIN_TOKEN、RESOURCE/STATUS tokens、数据路径
@@ -28,7 +28,7 @@ docker compose config -q
 ## 日常更新
 
 ```sh
-git pull --ff-only && git submodule update --init
+git pull --ff-only
 ./bin/runtime-doctor.sh
 ./bin/runtime-build.sh
 ./bin/runtime-deploy.sh

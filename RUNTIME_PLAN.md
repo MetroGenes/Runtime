@@ -14,7 +14,7 @@ Runtime 是单机 Docker 运行基层，发布物是 Git 仓库而非预构建�
 
 | 编号 | 决策 |
 |------|------|
-| D-01 | Git 仓库是发布物，不发布单体 Runtime 镜像 |
+| D-01 | Git 仓库是发布物。Runtime 自有镜像（proxy、monitor）从仓库 Dockerfile 本地构建；General Webhook 直接使用上游 GHCR 发布镜像，不维护 submodule |
 | D-02 | 单一 `docker-compose.yaml` 编排所有服务，日志 adapter 作为 profile 加入同一文件 |
 | D-03 | General Webhook 保持通用，HOST_LABEL / Telegram 话题 / 监控语义不写入上游代码 |
 | D-04 | Docker Socket 只挂给 API Proxy，真实边界是 method/path allowlist |
@@ -54,6 +54,8 @@ Runtime 是单机 Docker 运行基层，发布物是 Git 仓库而非预构建�
 配置模板在 `local.example/vector.yaml`，启用时复制到 `local/vector/vector.yaml`。
 Webhook 侧需补充 `container-log` source（见 `local/general-webhook.yaml`）和 `LOG_WEBHOOK_TOKEN`。
 采集器具体选型、offset/buffer 策略、脱敏 pattern 由 `local/vector/vector.yaml` 控制，不写入 Runtime 核心代码。
+
+启用日志采集后需在 `local/general-webhook.yaml` 追加 `container-log` source，同时在 `local/vector/vector.yaml` 配置 Vector sink。
 
 ## 7. 变更交付原则
 

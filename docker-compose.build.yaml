@@ -1,16 +1,9 @@
-# Build overlay only. Production deploy uses docker-compose.yaml (image: digest/tag).
+# Build overlay for Runtime-owned images (docker-api-proxy, docker-status-monitor).
+# General Webhook uses the upstream GHCR image; no local build needed.
 # Usage: ./bin/runtime-build.sh
 #   or: docker compose -f docker-compose.yaml -f docker-compose.build.yaml build
 
 services:
-  general-webhook:
-    build:
-      context: .
-      dockerfile: docker/general-webhook/Dockerfile
-      args:
-        WEBHOOK_UID: ${WEBHOOK_UID:-10001}
-        WEBHOOK_GID: ${WEBHOOK_GID:-10001}
-
   docker-api-proxy:
     build:
       context: .

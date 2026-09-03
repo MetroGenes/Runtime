@@ -454,27 +454,23 @@ else
 fi
 
 runtime_rev="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
-expected_webhook_rev="$(git ls-tree HEAD -- components/general-webhook 2>/dev/null | awk 'NR == 1 {print $3}')"
-documented_webhook_rev="$(
-  awk '/General Webhook/ {print}' docs/COMPATIBILITY.md 2>/dev/null \
-    | grep -Eo '[0-9a-f]{40}' \
-    | awk 'NR == 1 {print; exit}' \
-    || true
+documented_webhook_digest="$(
+  grep -Eo '@sha256:[0-9a-f]{64}' docs/COMPATIBILITY.md 2>/dev/null \
+    | head -1 | tr -d '@' || true
 )"
-webhook_rev="missing"
-if [[ -e components/general-webhook/.git ]]; then
-  webhook_rev="$(git -C components/general-webhook rev-parse HEAD 2>/dev/null || echo missing)"
-fi
-if [[ -z "$expected_webhook_rev" || "$webhook_rev" == "missing" ]]; then
-  die "General Webhook submodule is missing or not initialized"
-elif [[ "$webhook_rev" != "$expected_webhook_rev" ]]; then
-  die "General Webhook worktree revision $webhook_rev differs from Runtime gitlink $expected_webhook_rev"
-elif [[ "$documented_webhook_rev" != "$expected_webhook_rev" ]]; then
-  die "docs/COMPATIBILITY.md revision ${documented_webhook_rev:-missing} differs from Runtime gitlink $expected_webhook_rev"
-else
-  ok "General Webhook revision pinned: $webhook_rev"
-fi
-ok "RUNTIME_GIT_COMMIT=$runtime_rev GENERAL_WEBHOOK_GIT_COMMIT=$webhook_rev"
+case "${WEBHOOK_IMAGE:-}" in
+  *@sha256:*)
+    actual_digest="${WEBHOOK_IMAGE##*@}"
+    if [[ -n "$documented_webhook_digest" && "$actual_digest" != "$documented_webhook_digest" ]]; then
+      die "WEBHOOK_IMAGE digest $actual_digest differs from docs/COMPATIBILITY.md ${documented_webhook_digest}"
+    fi
+    ok "WEBHOOK_IMAGE digest-pinned and matches COMPATIBILITY.md"
+    ;;
+  *)
+    warn "WEBHOOK_IMAGE should be digest-pinned for production (current: ${WEBHOOK_IMAGE:-unset})"
+    ;;
+esac
+ok "RUNTIME_GIT_COMMIT=$runtime_rev"
 
 # Image supply-chain gate (P5): prefer digest; local/ is transition WARN.
 for img_key in WEBHOOK_IMAGE DOCKER_API_PROXY_IMAGE STATUS_MONITOR_IMAGE; do
