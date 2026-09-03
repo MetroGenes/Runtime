@@ -8,6 +8,9 @@ local/
 # Local review artifacts
 REVIEW*.md
 
+# Doctor deploy stamp (host-local TOCTOU token)
+.doctor.stamp
+
 # Runtime data and backups
 data/
 *.db

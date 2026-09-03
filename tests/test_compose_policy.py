@@ -71,6 +71,22 @@ class ComposePolicyTests(unittest.TestCase):
         errors = POLICY.validate(model)
         self.assertTrue(any("docker.sock mount must be exact" in error for error in errors))
 
+    def test_rejects_build_key(self):
+        model = valid_model()
+        model["services"]["general-webhook"]["build"] = {"context": "."}
+        self.assertTrue(any("build key forbidden" in error for error in POLICY.validate(model)))
+
+    def test_allows_fsprobe_docker_data_mount(self):
+        model = valid_model()
+        model["services"]["docker-status-monitor"]["volumes"] = [
+            {
+                "source": "/var/lib/docker/.runtime-fsprobe",
+                "target": "/host/fsprobe/docker-data",
+                "read_only": True,
+            }
+        ]
+        self.assertEqual(POLICY.validate(model), [])
+
 
 if __name__ == "__main__":
     unittest.main()

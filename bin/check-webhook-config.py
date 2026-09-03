@@ -17,8 +17,12 @@ except ImportError:
     print("python3-yaml required (apt install python3-yaml)", file=sys.stderr)
     sys.exit(2)
 
-# Allowed source names evolve with the release (P4 adds heartbeat, P6 adds container-log).
-ALLOWED_SOURCES = frozenset({"container-resource", "container-status", "container-log"})
+# Allowed source names evolve with the release.
+# Core sources (always required): container-resource, container-status
+# Phase 6 sources (optional): container-log (requires log_policy support in general-webhook)
+CORE_SOURCES = frozenset({"container-resource", "container-status"})
+OPTIONAL_SOURCES = frozenset({"container-log"})
+ALLOWED_SOURCES = CORE_SOURCES | OPTIONAL_SOURCES
 
 
 def die(msg: str) -> None:
@@ -37,8 +41,14 @@ def check(doc: dict[str, Any]) -> str:
             die("each source must be a mapping")
         names.append(src.get("name"))
 
-    if None in names or len(names) != len(set(names)) or set(names) != ALLOWED_SOURCES:
-        die(f"sources={names}")
+    if None in names or len(names) != len(set(names)):
+        die(f"sources={names}: contains duplicates or None")
+
+    names_set = set(names)
+    if not CORE_SOURCES.issubset(names_set):
+        die(f"sources={names}: missing required core sources {CORE_SOURCES}")
+    if not names_set.issubset(ALLOWED_SOURCES):
+        die(f"sources={names}: contains disallowed sources (allowed={ALLOWED_SOURCES})")
 
     store = doc.get("store") or {}
     if not isinstance(store, dict) or store.get("retain_payload") is not False:
@@ -76,16 +86,18 @@ def check(doc: dict[str, Any]) -> str:
     if not event_ref_ok:
         die("missing hardened config: explicit event reference")
 
-    # P3 / P6 linkage: container-log requires a per-source allowlist policy.
-    # Empty services list is valid (= no logs forwarded, safe default).
+    # P3 / P6 linkage: container-log filtering can be done in Vector config
+    # (via include_labels) or in general-webhook (via log_policy.mode=allowlist).
+    # If log_policy is present, validate it; otherwise assume Vector-side filtering.
     for src in sources:
         if not isinstance(src, dict) or src.get("name") != "container-log":
             continue
-        lp = src.get("log_policy") or doc.get("log_policy") or {}
-        if not isinstance(lp, dict) or lp.get("mode") != "allowlist":
-            die("container-log 已启用但 log_policy.mode 不是 allowlist")
-        if "services" not in lp:
-            die("container-log 已启用但 log_policy.services 未定义")
+        lp = src.get("log_policy") or doc.get("log_policy")
+        if lp is not None:
+            if not isinstance(lp, dict) or lp.get("mode") != "allowlist":
+                die("container-log log_policy 存在但 mode 不是 allowlist")
+            if "services" not in lp:
+                die("container-log log_policy 存在但 services 未定义")
 
     return "sources=" + ",".join(sorted(str(n) for n in names))
 

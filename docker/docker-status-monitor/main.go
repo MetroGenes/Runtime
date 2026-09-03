@@ -31,6 +31,7 @@ type config struct {
 	stateDir        string
 	hostProc        string
 	hostDataPath    string
+	diskProbes      []diskProbe
 	cpuWarn         float64
 	cpuCrit         float64
 	memWarn         float64
@@ -45,6 +46,11 @@ type config struct {
 	monitorLabel    string
 	exclude         map[string]struct{}
 	ncpuOverride    int
+}
+
+type diskProbe struct {
+	name string
+	path string
 }
 
 func main() {
@@ -199,6 +205,7 @@ func loadConfig() config {
 		stateDir:        getenv("STATE_DIR", "/var/lib/runtime-status"),
 		hostProc:        getenv("HOST_PROC", "/host/proc"),
 		hostDataPath:    getenv("HOST_DATA_PATH", "/host/runtime-data"),
+		diskProbes:      parseDiskProbes(getenv("HOST_DATA_PATH", "/host/runtime-data"), os.Getenv("DISK_PROBE_PATHS")),
 		cpuWarn:         envFloat("CPU_WARN_PCT", 70),
 		cpuCrit:         envFloat("CPU_CRIT_PCT", 90),
 		memWarn:         envFloat("MEM_WARN_PCT", 80),
@@ -311,15 +318,49 @@ func checkHost(ctx context.Context, client *http.Client, cfg config, prev *hostC
 		sampleOK = false
 	}
 
-	diskPct, diskOK := diskUsePercent(cfg.hostDataPath)
-	if diskOK {
-		evalResource(ctx, client, cfg, "host", "host", "DISK", diskPct, cfg.diskWarn, cfg.diskCrit, now,
-			fmt.Sprintf("runtime data disk %.1f%% used (%s)", diskPct, cfg.hostDataPath))
-	} else {
-		log.Printf("host data disk sample unavailable from %s", cfg.hostDataPath)
-		sampleOK = false
+	probes := cfg.diskProbes
+	if len(probes) == 0 {
+		probes = []diskProbe{{name: "runtime-data", path: cfg.hostDataPath}}
+	}
+	for _, probe := range probes {
+		diskPct, diskOK := diskUsePercent(probe.path)
+		if diskOK {
+			metric := "DISK"
+			if probe.name != "runtime-data" && probe.name != "" {
+				metric = "DISK_" + strings.ToUpper(strings.ReplaceAll(probe.name, "-", "_"))
+			}
+			evalResource(ctx, client, cfg, "host", "host", metric, diskPct, cfg.diskWarn, cfg.diskCrit, now,
+				fmt.Sprintf("%s disk %.1f%% used (%s)", probe.name, diskPct, probe.path))
+		} else {
+			log.Printf("host disk sample unavailable name=%s path=%s", probe.name, probe.path)
+			sampleOK = false
+		}
 	}
 	return sampleOK
+}
+
+// parseDiskProbes always includes runtime-data, then optional "name:path,name:path" entries.
+func parseDiskProbes(runtimeDataPath, extra string) []diskProbe {
+	out := []diskProbe{{name: "runtime-data", path: runtimeDataPath}}
+	seen := map[string]struct{}{runtimeDataPath: {}}
+	for _, part := range strings.Split(extra, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		name, path, ok := strings.Cut(part, ":")
+		if !ok || strings.TrimSpace(name) == "" || strings.TrimSpace(path) == "" {
+			log.Fatalf("DISK_PROBE_PATHS entry %q must be name:/path", part)
+		}
+		name = strings.TrimSpace(name)
+		path = strings.TrimSpace(path)
+		if _, dup := seen[path]; dup {
+			continue
+		}
+		seen[path] = struct{}{}
+		out = append(out, diskProbe{name: name, path: path})
+	}
+	return out
 }
 
 func evalHostLoad(ctx context.Context, client *http.Client, cfg config, loadPerCore float64, now time.Time, load1 float64, ncpu int) {

@@ -37,6 +37,25 @@ if [[ -n "$push_url" ]]; then
   fi
 fi
 
+# Optional Cloudflare Pages heartbeat (structured JSON with exit code).
+if [[ -n "${CF_HEARTBEAT_URL:-}" && -n "${CF_HEARTBEAT_TOKEN:-}" ]]; then
+  cf_payload="$(python3 -c '
+import json, os, sys
+from datetime import datetime, timezone
+print(json.dumps({
+  "host": os.environ.get("HOST_LABEL", "unknown"),
+  "status": "pass" if sys.argv[1] == "0" else "fail",
+  "exit_code": int(sys.argv[1]),
+  "timestamp": datetime.now(timezone.utc).isoformat()
+}))
+' "$rc")"
+  wget -q -O /dev/null --timeout=15 \
+    --header="Content-Type: application/json" \
+    --header="X-Heartbeat-Token: ${CF_HEARTBEAT_TOKEN}" \
+    --post-data="$cf_payload" \
+    "${CF_HEARTBEAT_URL}" || true
+fi
+
 # Optional Telegram via runtime-heartbeat source (enabled when token + URL set).
 if [[ -n "${HEARTBEAT_WEBHOOK_URL:-}" && -n "${HEARTBEAT_WEBHOOK_TOKEN:-}" ]]; then
   summary="$(printf '%s' "$body" | awk '/^report:|^ok:|^FAIL:|^WARN:|^doctor / {print}' | head -n 40)"
