@@ -32,10 +32,11 @@ Vector 限流键未使用模板导致全局限流、UTF-8 字节截断与 JSON �
 - Proxy 与 Monitor 的共享 token 通过容器环境注入；本机 Docker 管理员仍可读取。它用于限制内部网络成员，不对抗宿主机管理员。
 - Proxy 进程仍直接持有 Docker Socket。进程被攻破后，HTTP allowlist 无法约束其直接 Socket 访问，因此该镜像仍是高敏边界。
 
-## 发布前门禁
+## 发布验证与目标机门禁
 
-1. 当前加固源码尚未生成对应的两个 Runtime 自有镜像 digest；`.env.example` 使用
-   `:release-pending` 哨兵，生产 Doctor 会拒绝。CI 发布后必须替换为本次 revision 的
-   manifest digest。
-2. 在 Debian 12 目标机执行 `./bin/runtime-doctor.sh --live`。
-3. 按 [OPERATIONS.md](OPERATIONS.md) 完成错误日志 canary、Webhook 中断恢复和公网负向探针，记录 revision、digest、profile、时间与结果。
+1. `1.0.0` 已发布；`.env.example` 固定两个正式多架构 manifest digest。
+   Go、Shell、Python、三种 Compose 模型与真实 Docker canary 均通过版本 CI。
+2. Debian 12 本地 canary 和 CI 均已完成错误日志、Webhook 中断恢复和公网负向探针；
+   revision、digest 与 CI 链接见 [RELEASE_1.0.0.md](RELEASE_1.0.0.md)。
+3. 每台实际部署目标机仍需按 [OPERATIONS.md](OPERATIONS.md) 执行
+   `./bin/runtime-doctor.sh --live`，验证该机器自己的路径、权限、网络成员和凭据。

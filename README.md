@@ -22,6 +22,9 @@ Telegram 话题。Runtime 不把业务 App、Telegram 逻辑或日志产品烘�
 
 ## 首次部署（快速路径）
 
+主机需预装 Docker Engine、Docker Compose v2 插件、Git、Python 3 与 `python3-yaml`。
+安装脚本配置 Runtime 的网络和数据目录，不安装这些主机依赖。
+
 ```sh
 git clone git@github.com:MetroGenes/Runtime.git /opt/runtime
 cd /opt/runtime
@@ -37,9 +40,8 @@ sudo ./bin/runtime-install.sh
 
 如果 GHCR 是私有仓库，先在目标机执行 `docker login ghcr.io`。生产环境必须把
 所有启用镜像固定为已验证的 `@sha256` digest；仅本地开发可设置
-`RUNTIME_ALLOW_UNPINNED_IMAGES=1`。`.env.example` 中两个 Runtime 自有镜像使用
-`:release-pending` 哨兵值；包含本次修复的 CI 镜像发布后，必须先替换为其 manifest
-digest，Doctor 才会允许生产部署。
+`RUNTIME_ALLOW_UNPINNED_IMAGES=1`。`.env.example` 已固定 Runtime `1.0.0` 的两个
+多架构 manifest digest；版本与验证记录见 [docs/RELEASE_1.0.0.md](docs/RELEASE_1.0.0.md)。
 
 ## 日常更新
 

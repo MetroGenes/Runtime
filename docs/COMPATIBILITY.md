@@ -2,10 +2,13 @@
 
 ## 发布状态
 
-**源码基线：** `6f7a582`
+**发布版本：** `1.0.0`
 
-**加固版本：** 待发布。当前工作区包含 `REVIEW.md` 对应修复；在这些改动合入且 CI
-发布两个 Runtime 自有镜像前，不存在可填写到生产 `.env` 的对应 digest。
+**镜像源码与 Git tag：** `853ec19794c6d67afd6a1121fbd5bfc151d32c96`（`1.0.0`）
+
+两个 Runtime 镜像已由 [版本 CI](https://github.com/MetroGenes/Runtime/actions/runs/34059355704)
+发布，支持 `linux/amd64` 与 `linux/arm64`。测试与发布记录见
+[RELEASE_1.0.0.md](RELEASE_1.0.0.md)。
 
 ### General Webhook
 
@@ -27,13 +30,15 @@ WEBHOOK_IMAGE=ghcr.io/metrogenes/general_webhook@sha256:49136f15d8f354afa3fd3246
 
 | 项目 | 值 |
 |------|----|
-| 镜像 | `ghcr.io/metrogenes/runtime-docker-api-proxy@sha256:<待本次 CI 发布>` |
+| 镜像 | `ghcr.io/metrogenes/runtime-docker-api-proxy:1.0.0` |
+| Manifest digest | `sha256:0cf46ccc2a17a2b3a0ecc6ba71c953754f9974a10857709c795ae996a41b1886` |
 
 ### Docker Status Monitor
 
 | 项目 | 值 |
 |------|----|
-| 镜像 | `ghcr.io/metrogenes/runtime-docker-status-monitor@sha256:<待本次 CI 发布>` |
+| 镜像 | `ghcr.io/metrogenes/runtime-docker-status-monitor:1.0.0` |
+| Manifest digest | `sha256:d72201c01134fd3da67c9878396f3e270df8958e310cc1b6a5749b76af782aae` |
 
 ### Vector（可选，中等性能）
 
@@ -54,6 +59,6 @@ WEBHOOK_IMAGE=ghcr.io/metrogenes/general_webhook@sha256:49136f15d8f354afa3fd3246
 
 - 生产机只拉取已验证 digest；`:latest`、隐含 latest 和未固定 tag 会被 Doctor 拒绝。
 - Runtime 自有镜像由 CI 发布 GHCR；新 digest 必须来自包含当前源码与鉴权协议的发布构建。
-- `.env.example` 的 `:release-pending` 是不可用于生产的显式哨兵；发布后将其替换为上述两个 digest。
+- `.env.example` 已固定上述 `1.0.0` digest；私有 GHCR 拉取需要具备 package 读取权限的登录凭据。
 - `RUNTIME_ALLOW_UNPINNED_IMAGES=1` 仅用于本地开发验证，不能作为生产豁免。
 - Runtime 不维护 General Webhook 外部代码副本或生产本地 build 路径。

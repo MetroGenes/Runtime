@@ -20,6 +20,15 @@ opt-in、字段投影、空闲事件流和 destroy 通知，以及两种 adapter
 退出时清理本轮容器和网络；不读取主机 `.env` 或 `local/`。设置 `PROXY_IMAGE` 和
 `MONITOR_IMAGE` 可对已发布的 digest 运行相同检查。
 
+私有 GHCR 镜像也可通过仓库现有的只读 package 权限验证：
+
+```bash
+gh workflow run verify-release.yml -f version=1.0.0
+```
+
+该工作流按版本标签从 GHCR 解析 manifest，核验 amd64/arm64、OCI version 与 Git tag
+指向的源码提交，再按不可变 digest 回拉镜像运行相同 canary。
+
 ## 部署前
 
 1. 在 `.env` 固定所有启用镜像的 `@sha256` digest，并确认 `DOCKER_API_TOKEN` 至少 32 字节。

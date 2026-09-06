@@ -1,0 +1,69 @@
+name: verify-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published Runtime version to pull and exercise
+        required: true
+        default: "1.0.0"
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+    steps:
+      - name: Validate version
+        run: '[[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ inputs.version }}
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.26.5"
+          cache: false
+
+      - name: Install python3-yaml
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml
+
+      - uses: docker/login-action@9780b0c442fbb1117ed29e0efdff1e18412f7567 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull and verify published tags
+        run: |
+          for service in docker-api-proxy docker-status-monitor; do
+            image="ghcr.io/metrogenes/runtime-$service"
+            docker buildx imagetools inspect "$image:$RELEASE_VERSION" --raw > "$service.manifest.json"
+            digest="$(docker buildx imagetools inspect "$image:$RELEASE_VERSION" --format '{{.Manifest.Digest}}')"
+            docker pull --platform linux/amd64 "$image@$digest"
+            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image@$digest")" = "$(git rev-parse HEAD)"
+            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$image@$digest")" = "$RELEASE_VERSION"
+            if [[ "$service" == docker-api-proxy ]]; then
+              echo "PROXY_IMAGE=$image@$digest" >> "$GITHUB_ENV"
+            else
+              echo "MONITOR_IMAGE=$image@$digest" >> "$GITHUB_ENV"
+            fi
+            printf '%s:%s %s\n' "$image" "$RELEASE_VERSION" "$digest"
+          done
+          python3 - <<'PY'
+          import json
+          for service in ('docker-api-proxy', 'docker-status-monitor'):
+              with open(service + '.manifest.json') as stream:
+                  manifest = json.load(stream)
+              platforms = {(m.get('platform', {}).get('os'), m.get('platform', {}).get('architecture')) for m in manifest['manifests']}
+              assert {('linux', 'amd64'), ('linux', 'arm64')} <= platforms, platforms
+          PY
+
+      - name: Exercise published images
+        run: python3 tests/integration/runtime_canary.py
