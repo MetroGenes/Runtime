@@ -7,6 +7,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib/runtime-common.sh
 source "${ROOT}/bin/lib/runtime-common.sh"
+# shellcheck source=lib/runtime-debian.sh
+source "${ROOT}/bin/lib/runtime-debian.sh"
 
 runtime_set_safe_path
 cd "$ROOT"
@@ -78,8 +80,24 @@ fi
 
 runtime_load_dotenv .env
 
+# A log adapter is an explicit, mutually-exclusive extension of the core
+# stack.  Compose accepts multiple profiles, but running both collectors would
+# duplicate Telegram alerts and double-read every input, so Runtime rejects
+# that state before any container is changed.
+log_profile=""
+case "${COMPOSE_PROFILES:-}" in
+  "") log_profile="" ;;
+  log-vector|log-fluent-bit)
+    log_profile="${COMPOSE_PROFILES}"
+    ok "COMPOSE_PROFILES=${COMPOSE_PROFILES}"
+    ;;
+  *)
+    die "COMPOSE_PROFILES must be empty, log-vector, or log-fluent-bit (got ${COMPOSE_PROFILES})"
+    ;;
+esac
+
 required_missing=0
-for key in HOST_LABEL TG_CHAT_ID TG_TOPIC_ID TG_BOT_TOKEN ADMIN_TOKEN RESOURCE_WEBHOOK_TOKEN STATUS_WEBHOOK_TOKEN \
+for key in HOST_LABEL TG_CHAT_ID TG_TOPIC_ID TG_BOT_TOKEN ADMIN_TOKEN RESOURCE_WEBHOOK_TOKEN STATUS_WEBHOOK_TOKEN DOCKER_API_TOKEN \
            RUNTIME_DATA_ROOT WEBHOOK_DATA_DIR STATUS_DATA_DIR \
            WEBHOOK_IMAGE DOCKER_API_PROXY_IMAGE STATUS_MONITOR_IMAGE \
            WEBHOOK_UID WEBHOOK_GID RUNTIME_UID RUNTIME_GID DOCKER_GID; do
@@ -99,20 +117,33 @@ for key in ADMIN_TOKEN RESOURCE_WEBHOOK_TOKEN STATUS_WEBHOOK_TOKEN; do
   fi
 done
 
-if [[ -n "${COMPOSE_PROFILES:-}" ]]; then
-  case "$COMPOSE_PROFILES" in
-    log-vector|log-fluent-bit)
-      ok "COMPOSE_PROFILES=${COMPOSE_PROFILES}"
-      ;;
-    "")
-      ok "COMPOSE_PROFILES empty"
-      ;;
-    *)
-      die "COMPOSE_PROFILES must be one of: (empty), log-vector, log-fluent-bit (got ${COMPOSE_PROFILES})"
-      ;;
-  esac
-else
+if [[ -n "${DOCKER_API_TOKEN:-}" && "${#DOCKER_API_TOKEN}" -lt 32 ]]; then
+  die "DOCKER_API_TOKEN must be at least 32 bytes"
+fi
+
+if [[ -z "$log_profile" ]]; then
   ok "COMPOSE_PROFILES empty"
+fi
+
+: "${LOG_INPUT_DIR:=${RUNTIME_DATA_ROOT}/log-inputs}"
+: "${VECTOR_DATA_DIR:=${RUNTIME_DATA_ROOT}/vector}"
+: "${FLUENT_BIT_DATA_DIR:=${RUNTIME_DATA_ROOT}/fluent-bit}"
+
+if [[ -n "$log_profile" ]]; then
+  if [[ -z "${LOG_WEBHOOK_TOKEN:-}" ]]; then
+    die "LOG_WEBHOOK_TOKEN is required when ${log_profile} is enabled"
+  elif [[ "${#LOG_WEBHOOK_TOKEN}" -lt 16 ]]; then
+    die "LOG_WEBHOOK_TOKEN must be at least 16 bytes"
+  else
+    ok "LOG_WEBHOOK_TOKEN present for ${log_profile}"
+  fi
+  if [[ "$log_profile" == "log-vector" ]]; then
+    [[ -n "${VECTOR_IMAGE:-}" ]] || die "VECTOR_IMAGE is empty"
+    [[ -n "${VECTOR_DATA_DIR:-}" ]] || die "VECTOR_DATA_DIR is empty"
+  else
+    [[ -n "${FLUENT_BIT_IMAGE:-}" ]] || die "FLUENT_BIT_IMAGE is empty"
+    [[ -n "${FLUENT_BIT_DATA_DIR:-}" ]] || die "FLUENT_BIT_DATA_DIR is empty"
+  fi
 fi
 
 : "${MIN_NCPU:=1}"
@@ -246,36 +277,30 @@ fi
 
 WEBHOOK_DATA_DIR="$(runtime_assert_data_path "$RUNTIME_DATA_ROOT" "$WEBHOOK_DATA_DIR" "WEBHOOK_DATA_DIR")"
 STATUS_DATA_DIR="$(runtime_assert_data_path "$RUNTIME_DATA_ROOT" "$STATUS_DATA_DIR" "STATUS_DATA_DIR")"
+LOG_INPUT_DIR="$(runtime_assert_data_path "$RUNTIME_DATA_ROOT" "$LOG_INPUT_DIR" "LOG_INPUT_DIR")"
+VECTOR_DATA_DIR="$(runtime_assert_data_path "$RUNTIME_DATA_ROOT" "$VECTOR_DATA_DIR" "VECTOR_DATA_DIR")"
+FLUENT_BIT_DATA_DIR="$(runtime_assert_data_path "$RUNTIME_DATA_ROOT" "$FLUENT_BIT_DATA_DIR" "FLUENT_BIT_DATA_DIR")"
 ok "data paths under RUNTIME_DATA_ROOT"
 
 # --- Debian host capacity (Debian 12 certified; others via explicit exemption) ---
 # Never source os-release — parse with grep (dotenv discipline).
 DOCTOR_EXEMPTIONS=()
 check_debian12() {
-  local os_release=${RUNTIME_OS_RELEASE:-/etc/os-release}
-  local id version_id version_codename
-  if [[ ! -f "$os_release" ]]; then
-    die "missing $os_release"
-    return
-  fi
-  id="$(grep -E '^ID=' "$os_release" | head -n1 | cut -d= -f2- | tr -d '"')"
-  version_id="$(grep -E '^VERSION_ID=' "$os_release" | head -n1 | cut -d= -f2- | tr -d '"')"
-  version_codename="$(grep -E '^VERSION_CODENAME=' "$os_release" | head -n1 | cut -d= -f2- | tr -d '"')"
-  if [[ "$id" != "debian" ]]; then
-    die "unsupported OS ID=${id:-unknown}; this Runtime release supports Debian only"
-    return
-  fi
-  if [[ "$version_id" != "12" ]]; then
-    if [[ "${RUNTIME_ALLOW_UNCERTIFIED_OS:-}" == "1" ]]; then
-      warn "uncertified OS Debian ${version_id:-unknown}; RUNTIME_ALLOW_UNCERTIFIED_OS=1 (heartbeat-visible exemption)"
-      DOCTOR_EXEMPTIONS+=("uncertified_os=debian:${version_id:-unknown}")
-      ok "OS Debian ${version_id} (${version_codename:-unknown}; uncertified exemption)"
-    else
-      die "unsupported Debian VERSION_ID=${version_id:-unknown}; set RUNTIME_ALLOW_UNCERTIFIED_OS=1 to proceed with warn"
-    fi
-    return
-  fi
-  ok "OS Debian ${version_id} (${version_codename:-bookworm})"
+  local status message codename version
+  IFS='|' read -r status message codename version <<<"$(runtime_debian_gate "${RUNTIME_OS_RELEASE:-/etc/os-release}" "${RUNTIME_ALLOW_UNCERTIFIED_OS:-}")"
+  case "$status" in
+    ok)
+      ok "$message (${codename})"
+      ;;
+    warn)
+      warn "$message"
+      DOCTOR_EXEMPTIONS+=("uncertified_os=debian:${version}")
+      ok "OS Debian ${version} (${codename}; uncertified exemption)"
+      ;;
+    *)
+      die "$message"
+      ;;
+  esac
 }
 
 check_cgroup_v2() {
@@ -399,6 +424,36 @@ check_owned_dir() {
 check_owned_dir "$WEBHOOK_DATA_DIR" "$WEBHOOK_UID" "$WEBHOOK_GID" "WEBHOOK_DATA_DIR"
 check_owned_dir "$STATUS_DATA_DIR" "$RUNTIME_UID" "$RUNTIME_GID" "STATUS_DATA_DIR"
 
+check_adapter_dirs() {
+  local input_dir="$1" state_dir="$2" state_label="$3"
+  local mode owner_uid owner_gid
+
+  if [[ ! -d "$input_dir" ]]; then
+    die "LOG_INPUT_DIR missing: $input_dir — run ./bin/runtime-bootstrap.sh"
+  elif [[ -L "$input_dir" ]]; then
+    die "LOG_INPUT_DIR is a symlink: $input_dir"
+  else
+    mode="$(stat -c '%a' "$input_dir")"
+    owner_uid="$(stat -c '%u' "$input_dir")"
+    owner_gid="$(stat -c '%g' "$input_dir")"
+    if [[ "$mode" != "750" && "$mode" != "700" ]]; then
+      die "LOG_INPUT_DIR mode is $mode (want 0750 or tighter)"
+    fi
+    if [[ "$owner_uid" != "0" || "$owner_gid" != "$RUNTIME_GID" ]]; then
+      die "LOG_INPUT_DIR owner ${owner_uid}:${owner_gid} (want 0:${RUNTIME_GID})"
+    fi
+    ok "LOG_INPUT_DIR uid=${owner_uid} gid=${owner_gid} mode=${mode}"
+  fi
+
+  check_owned_dir "$state_dir" "$RUNTIME_UID" "$RUNTIME_GID" "$state_label"
+}
+
+if [[ "$log_profile" == "log-vector" ]]; then
+  check_adapter_dirs "$LOG_INPUT_DIR" "$VECTOR_DATA_DIR" "VECTOR_DATA_DIR"
+elif [[ "$log_profile" == "log-fluent-bit" ]]; then
+  check_adapter_dirs "$LOG_INPUT_DIR" "$FLUENT_BIT_DATA_DIR" "FLUENT_BIT_DATA_DIR"
+fi
+
 if docker network inspect monitor-internal >/dev/null 2>&1; then
   internal="$(docker network inspect --format '{{.Internal}}' monitor-internal)"
   if [[ "$internal" != "true" ]]; then
@@ -423,11 +478,91 @@ else
     die "local/general-webhook.yaml embeds a Telegram bot token in a URL"
   fi
   routing_out=""
-  if routing_out="$(python3 "${ROOT}/bin/check-webhook-config.py" local/general-webhook.yaml)"; then
+  checker_mode="--core-only"
+  if [[ -n "$log_profile" ]]; then
+    checker_mode="--require-log"
+  fi
+  if routing_out="$(python3 "${ROOT}/bin/check-webhook-config.py" "$checker_mode" local/general-webhook.yaml)"; then
     ok "local/general-webhook.yaml ${routing_out}"
   else
-    die "local/general-webhook.yaml must define the fixed sources and hardened Webhook settings"
+    die "local/general-webhook.yaml does not match ${log_profile:-core-only} source contract"
   fi
+fi
+
+check_log_adapter_config() {
+  local file=$1 label=$2
+  if [[ ! -f "$file" ]]; then
+    die "${label} missing: ${file} — run ./bin/runtime-bootstrap.sh"
+    return
+  fi
+  if [[ -L "$file" ]]; then
+    die "${label} must not be a symlink: ${file}"
+    return
+  fi
+  # Config files may reference LOG_WEBHOOK_TOKEN only at the validated output
+  # header below. They must never reference core credentials or carry the
+  # current log token as plaintext.
+  if grep -Eq 'ADMIN_TOKEN|TG_BOT_TOKEN|RESOURCE_WEBHOOK_TOKEN|STATUS_WEBHOOK_TOKEN|DOCKER_API_TOKEN' "$file"; then
+    die "${label} references a credential outside the log adapter boundary"
+  fi
+  if [[ -n "${LOG_WEBHOOK_TOKEN:-}" ]] && grep -Fq -- "$LOG_WEBHOOK_TOKEN" "$file"; then
+    die "${label} contains the plaintext LOG_WEBHOOK_TOKEN"
+  fi
+  # The dollar sign is a literal part of the reference-detection regex.
+  # shellcheck disable=SC2016
+  if grep -Eni '(^|[^A-Za-z])(TG_BOT_TOKEN|RESOURCE_WEBHOOK_TOKEN|STATUS_WEBHOOK_TOKEN|LOG_WEBHOOK_TOKEN)[[:space:]]*[:=][[:space:]]*[^${[:space:]]' "$file" >/dev/null; then
+    die "${label} appears to contain a plaintext token"
+  fi
+  ok "${label} present"
+}
+
+check_vector_log_token_reference() {
+  local file=$1 count
+  count="$(grep -Ec '^[[:space:]]*X-Webhook-Token[[:space:]]*:' "$file" || true)"
+  [[ "$count" == "1" ]] || return 1
+  python3 - "$file" <<'PY'
+import sys
+import yaml
+
+try:
+    doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}
+    token = doc["sinks"]["webhook_container_log"]["request"]["headers"]["X-Webhook-Token"]
+except (KeyError, OSError, TypeError, yaml.YAMLError):
+    raise SystemExit(1)
+raise SystemExit(0 if token == "${LOG_WEBHOOK_TOKEN}" else 1)
+PY
+}
+
+check_fluent_bit_log_token_reference() {
+  local file=$1 expected='$'
+  expected+='{LOG_WEBHOOK_TOKEN}'
+  awk -v expected="$expected" '
+    tolower($1) == "header" && tolower($2) == "x-webhook-token" {
+      count++
+      if ($3 == expected && NF == 3) valid++
+    }
+    END { exit !(count == 1 && valid == 1) }
+  ' "$file"
+}
+
+if [[ "$log_profile" == "log-vector" ]]; then
+  check_log_adapter_config local/vector/vector.yaml "Vector config"
+  check_vector_log_token_reference local/vector/vector.yaml \
+    || die "Vector config must define exactly one X-Webhook-Token header using \${LOG_WEBHOOK_TOKEN}"
+  for needle in '/var/log/runtime-inputs' 'webhook_container_log' 'X-Webhook-Token' 'type: disk' 'max_size:'; do
+    grep -Fq "$needle" local/vector/vector.yaml || die "Vector config missing required setting: ${needle}"
+  done
+elif [[ "$log_profile" == "log-fluent-bit" ]]; then
+  check_log_adapter_config local/fluent-bit/fluent-bit.conf "Fluent Bit config"
+  check_log_adapter_config local/fluent-bit/normalize.lua "Fluent Bit normalizer"
+  check_fluent_bit_log_token_reference local/fluent-bit/fluent-bit.conf \
+    || die "Fluent Bit config must define exactly one X-Webhook-Token header using \${LOG_WEBHOOK_TOKEN}"
+  for needle in '/var/log/runtime-inputs' 'Name' 'http' 'X-Webhook-Token' 'DB' '/var/lib/fluent-bit'; do
+    grep -Fq "$needle" local/fluent-bit/fluent-bit.conf || die "Fluent Bit config missing required setting: ${needle}"
+  done
+  for needle in 'rate_limit = 3' 'rate_window = 60' 'contains_error_signal' 'redact'; do
+    grep -Fq "$needle" local/fluent-bit/normalize.lua || die "Fluent Bit normalizer missing required setting: ${needle}"
+  done
 fi
 
 check_compose_json_policy() {
@@ -458,29 +593,43 @@ documented_webhook_digest="$(
   grep -Eo '@sha256:[0-9a-f]{64}' docs/COMPATIBILITY.md 2>/dev/null \
     | head -1 | tr -d '@' || true
 )"
-case "${WEBHOOK_IMAGE:-}" in
-  *@sha256:*)
-    actual_digest="${WEBHOOK_IMAGE##*@}"
-    if [[ -n "$documented_webhook_digest" && "$actual_digest" != "$documented_webhook_digest" ]]; then
-      die "WEBHOOK_IMAGE digest $actual_digest differs from docs/COMPATIBILITY.md ${documented_webhook_digest}"
-    fi
-    ok "WEBHOOK_IMAGE digest-pinned and matches COMPATIBILITY.md"
-    ;;
-  *)
-    warn "WEBHOOK_IMAGE should be digest-pinned for production (current: ${WEBHOOK_IMAGE:-unset})"
-    ;;
-esac
 ok "RUNTIME_GIT_COMMIT=$runtime_rev"
 
-# Image supply-chain gate (P5): prefer digest; local/ is transition WARN.
-for img_key in WEBHOOK_IMAGE DOCKER_API_PROXY_IMAGE STATUS_MONITOR_IMAGE; do
+# Image supply-chain gate: production requires immutable manifest digests.
+case "${RUNTIME_ALLOW_UNPINNED_IMAGES:-}" in
+  ""|0) allow_unpinned=0 ;;
+  1)
+    allow_unpinned=1
+    DOCTOR_EXEMPTIONS+=("unpinned_images=development")
+    ;;
+  *)
+    die "RUNTIME_ALLOW_UNPINNED_IMAGES must be empty, 0, or 1"
+    allow_unpinned=0
+    ;;
+esac
+
+active_image_keys=(WEBHOOK_IMAGE DOCKER_API_PROXY_IMAGE STATUS_MONITOR_IMAGE)
+if [[ "$log_profile" == "log-vector" ]]; then
+  active_image_keys+=(VECTOR_IMAGE)
+elif [[ "$log_profile" == "log-fluent-bit" ]]; then
+  active_image_keys+=(FLUENT_BIT_IMAGE)
+fi
+
+for img_key in "${active_image_keys[@]}"; do
   img_val="${!img_key:-}"
-  if [[ "$img_val" == *@sha256:* ]]; then
+  image_tail="${img_val##*/}"
+  if [[ "$img_val" == *:latest || ( "$img_val" != *@* && "$image_tail" != *:* ) ]]; then
+    die "$img_key uses latest or an implicit latest tag ($img_val)"
+  elif [[ "$img_val" =~ @sha256:[0-9a-f]{64}$ ]]; then
+    if [[ "$img_key" == "WEBHOOK_IMAGE" && -n "$documented_webhook_digest" && "${img_val##*@}" != "$documented_webhook_digest" ]]; then
+      die "$img_key digest ${img_val##*@} differs from docs/COMPATIBILITY.md ${documented_webhook_digest}"
+      continue
+    fi
     ok "$img_key digest-pinned"
-  elif [[ "$img_val" == local/* ]]; then
-    warn "$img_key uses local/ prefix (transition; pin @sha256 before cutoff)"
-  elif [[ -n "$img_val" ]]; then
-    warn "$img_key is not digest-pinned ($img_val)"
+  elif [[ "$allow_unpinned" -eq 1 && -n "$img_val" ]]; then
+    warn "$img_key is unpinned under development exemption ($img_val)"
+  else
+    die "$img_key must use an immutable @sha256 digest (current: ${img_val:-unset}); set RUNTIME_ALLOW_UNPINNED_IMAGES=1 only for development"
   fi
 done
 

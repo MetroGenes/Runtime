@@ -1,9 +1,10 @@
 # Runtime 网络与权限拓扑
 
-> 版本：0.2
-> 日期：2026-07-18
+> 版本：0.4
+> 日期：2026-09-05
 > 当前平台：Debian 12（bookworm）
-> 当前范围：General Webhook、Docker API Proxy、状态/性能监控。日志采集仅有扩展契约，没有选型或运行服务。
+> 当前范围：General Webhook、Docker API Proxy、状态/性能监控，以及默认关闭的
+> Vector / Fluent Bit 外部日志 adapter profile。
 
 配套计划：[RUNTIME_PLAN.md](RUNTIME_PLAN.md)
 
@@ -18,7 +19,8 @@ Runtime 使用多个小权限容器完成单机性能监控和通知。“一个
 3. `general-webhook` 能接收内部事件并访问 Telegram，但不能访问 Docker API；
 4. Runtime 不加入 `edge-nginx`，不发布任何宿主机端口；
 5. 普通 App 不因被动性能监控而加入 Runtime 网络；
-6. 当前部署不启动日志采集器，也不挂载容器或宿主日志目录；
+6. 日志采集默认不启动；启用时只能选择一个 adapter，并只读挂载显式批准的
+   `LOG_INPUT_DIR`，不得挂载 Docker 日志根目录；
 7. 所有服务使用非 root、只读根文件系统、最小资源和 capability 边界。
 
 ## 2. 当前运行拓扑
@@ -43,10 +45,10 @@ Runtime 使用多个小权限容器完成单机性能监控和通知。“一个
                          ^                               ^
                          |                               |
              +-----------+-----------+          +--------+---------+
-             | docker-status-monitor |          | approved App     |
-             | host/container checks |          | active producer  |
-             +-----------+-----------+          | [optional]       |
-                         |                      +------------------+
+             | docker-status-monitor |          | selected adapter |
+             | host/container checks |          | vector/fluent-bit|
+             +-----------+-----------+          +--------+---------+
+                         |
                          | Docker observe GET
                          v
                 docker-observe (Internal=true)
@@ -59,6 +61,10 @@ Runtime 使用多个小权限容器完成单机性能监控和通知。“一个
                 /var/run/docker.sock
                          |
                    Docker Engine
+
+Host log input for the optional adapter (one profile at a time):
+  approved LOG_INPUT_DIR/<service>/* -- read-only bind --> selected adapter
+  adapter state/buffer stays in its own Runtime data directory.
 
 Host metric read-only mounts into docker-status-monitor:
   /proc/stat
@@ -73,7 +79,7 @@ Host metric read-only mounts into docker-status-monitor:
 
 | 网络 | 驱动/属性 | 所有者 | 当前成员 | 用途 |
 | --- | --- | --- | --- | --- |
-| `monitor-internal` | bridge、`Internal=true`、external | 宿主机 Bootstrap | Webhook、status monitor、批准的主动事件 App | 稳定内部事件入口 |
+| `monitor-internal` | bridge、`Internal=true`、external | 宿主机 Bootstrap | Webhook、status monitor、已启用的一个 log adapter | 稳定内部事件入口 |
 | `docker-observe` | bridge、`Internal=true` | Runtime Compose | API Proxy、status monitor | Docker 观察平面 |
 | `runtime-egress` | 普通 bridge、无 HostPort | Runtime Compose | 仅 Webhook | Telegram/批准的 HTTP action 出站 |
 | `edge-nginx` | 保持现状 | Edge 层 | Nginx、明确公开的 App | 公网入口，与 Runtime 隔离 |
@@ -81,7 +87,8 @@ Host metric read-only mounts into docker-status-monitor:
 
 ### 3.1 `monitor-internal` 为什么由宿主机创建
 
-它可能被多个 App Compose 作为 external 网络引用。Runtime 执行 `docker compose down` 时不得删除它。
+它由宿主机预先创建并保持稳定，供 Runtime 核心服务和所选日志 adapter 连接。
+Runtime 执行 `docker compose down` 时不得删除它，也不得由业务 App 当作通用入口网络。
 
 Bootstrap 的幂等语义：
 
@@ -110,19 +117,18 @@ App containers
    |
    +-- CPU/MEM/health/lifecycle 被动观察：不增加网络
    |
-   +-- 主动 POST 自定义事件：该 App 显式加入 monitor-internal
-   |
-   +-- 未来日志输入：遵循独立扩展契约，当前没有运行路径
+   +-- 日志输入：App 写入经批准的 LOG_INPUT_DIR 子目录，由 adapter 只读采集
 ```
 
-数据库、Redis 和普通 App 不得仅为性能监控加入 `monitor-internal` 或 `docker-observe`。
+数据库、Redis 和普通 App 不得仅为性能监控或日志读取加入 `monitor-internal` 或
+`docker-observe`。日志 adapter 只加入 `monitor-internal`，不获得 Docker API。
 
 ## 5. 当前服务权限矩阵
 
 | 能力 | general-webhook | docker-api-proxy | docker-status-monitor |
 | --- | --- | --- | --- |
 | 真实 Docker Socket | 禁止 | 只读 bind，但仍视为高权限 | 禁止 |
-| Docker observe API | 不需要 | 提供 allowlist | 允许 |
+| Docker observe API | 不需要 | Bearer token + allowlist | 允许 |
 | Docker write API | 禁止 | 必须拒绝 | 禁止 |
 | `monitor-internal` | 是 | 否 | 是 |
 | `docker-observe` | 否 | 是 | 是 |
@@ -136,6 +142,10 @@ App containers
 | Linux capabilities | drop ALL | drop ALL | drop ALL |
 | 根文件系统 | read-only | read-only | read-only |
 
+启用的 Vector / Fluent Bit 还必须满足同一安全基线：非 root、read-only、drop ALL、
+无 HostPort、只加入 `monitor-internal`；输入挂载为单个只读 `LOG_INPUT_DIR`，状态目录
+独立可写且有磁盘上限。两者均使用外部发布镜像，Runtime 不在仓库内重烘焙采集器。
+
 `docker.sock:ro` 只限制挂载点的文件系统操作，不能限制 Docker API 方法。Proxy 的 HTTP method/path allowlist 才是真正的 Docker 权限边界。
 若 Proxy 进程本身被攻破，进程仍可直接使用 Socket；allowlist 只约束经过其 HTTP handler 的请求，因此 Proxy 镜像、依赖和网络成员仍必须视为高敏边界。
 
@@ -146,7 +156,7 @@ App containers
 ```text
 ALLOW  GET/HEAD /_ping
 ALLOW  GET/HEAD /version
-ALLOW  GET/HEAD /info
+ALLOW  GET/HEAD /info (projected)
 ALLOW  GET/HEAD /containers/json
 ALLOW  GET/HEAD /containers/{id-or-name}/json
 ALLOW  GET/HEAD /containers/{id-or-name}/stats
@@ -165,7 +175,10 @@ DENY   /plugins/*
 DENY   /swarm/*
 ```
 
-`/containers/{id}/json` 不透传 Docker 原始响应：Proxy 只返回 monitor 所需的运行状态、CPU/内存限制及三个 Runtime label，明确剥离 `Config.Env`、命令和挂载。容器列表、events 和 stats 仍会暴露容器名称、labels 与资源/生命周期元数据，因此不得把 Secret 放入 label；这是观察平面的剩余信息风险，但不包含 inspect 环境变量。
+每个请求都需要独立的 `DOCKER_API_TOKEN` Bearer token。`/info`、`/containers/{id}/json`、
+`/containers/json`、`/events` 和 `/containers/{id}/stats` 均经过字段投影。Proxy 只返回监控
+所需的引擎、运行状态、CPU/内存限制及三个 Runtime label；明确剥离 `Config.Env`、命令、
+挂载和非 opt-in 容器。不得把 Secret 放入 label。
 
 每次变更必须同时验证：
 
@@ -180,9 +193,9 @@ DENY   /swarm/*
 
 | 来源 | 目标 | 端口/协议 | 状态 | 说明 |
 | --- | --- | --- | --- | --- |
-| status monitor | Docker API Proxy | TCP 2375 / HTTP | 允许 | 仅 `docker-observe` 内可达 |
+| status monitor | Docker API Proxy | TCP 2375 / HTTP | 允许 | 仅 `docker-observe` 内可达，使用独立 `DOCKER_API_TOKEN` |
 | status monitor | General Webhook | TCP 8080 / HTTP | 允许 | resource/status source，独立 token |
-| approved App | General Webhook | TCP 8080 / HTTP | 预留，当前无默认 source | 经评审增加独立 source/token 后，App 才显式加入 `monitor-internal` |
+| App | General Webhook | TCP 8080 / HTTP | 禁止作为 Runtime source | App 自定义事件由 App 自身通知系统管理 |
 | General Webhook | Telegram API | TCP 443 / HTTPS | 允许 | 通过 `runtime-egress` |
 | General Webhook | Docker API Proxy | 任意 | 禁止 | 无共同网络 |
 | status monitor | Internet | 任意 | 禁止 | 所在网络均 Internal |
@@ -217,17 +230,23 @@ labels:
 
 warn、critical、冷却、严重度升级和 recovery 计数均持久化。CPU/MEM/DISK/LOAD 默认连续三个健康采样才恢复；destroy/孤儿对账立即清理 CPU、MEM、health 和 OOM 活跃状态。
 
-## 9. 未来日志扩展端口（当前未实现）
+## 9. 可插拔日志 adapter
 
-当前仓库没有日志采集 service、Compose profile、Webhook log source、专用 token、offset/buffer 目录或宿主日志挂载。
+Runtime 提供两个默认关闭、互斥的 profile：
 
-只预留以下逻辑方向，不指定实现产品：
+| profile | 外部镜像 | 定位 | 状态目录 |
+| --- | --- | --- | --- |
+| `log-fluent-bit` | `fluent/fluent-bit@sha256:<verified>` | 轻量 tail/filter/HTTP | `FLUENT_BIT_DATA_DIR` |
+| `log-vector` | `timberio/vector@sha256:<verified>` | 中等资源、VRL/磁盘 buffer | `VECTOR_DATA_DIR` |
+
+选择 profile 后，Bootstrap 会补齐对应配置和目录，Doctor 会检查 profile、source、token、
+挂载和资源上限；Compose 不会同时启动两个 adapter。
 
 ```text
-approved read-only log inputs
+approved read-only LOG_INPUT_DIR/<service>/*
              |
              v
-future log adapter (provider and protocol TBD)
+selected external log adapter (Vector or Fluent Bit)
              |
              | normalized, redacted events
              v
@@ -238,9 +257,12 @@ future log adapter -> docker-observe -> Docker API Proxy
                      only after a separate allowlist review
 ```
 
-未来 adapter 是否需要 Docker metadata、采用何种输入协议、是否放入 Compose profile、如何持久化 offset/buffer，都必须由实现时的 ADR 决定。
+当前实现不需要 Docker metadata：service 身份来自 `LOG_INPUT_DIR/<service>` 路径；因此
+adapter 不挂 Docker Socket，也不挂 `/var/lib/docker/containers`。App 将需要上报的日志写入
+自己的输入子目录，未被批准的文件不会进入采集器。
 
-由 Runtime 管理的 adapter 必须从仓库 Dockerfile 构建并加入现有 `docker-compose.yaml`，不得另建一套具有重复网络、Secret 和生命周期的主机级编排。App 自身或 App sidecar 主动输出标准事件时，仍由 App 仓库管理。
+adapter 使用外部烘焙好的镜像，Runtime 只维护 Compose 安全边界、配置模板和标准事件转换。
+App 自身或 App sidecar 的自定义事件仍由 App 仓库及其通知系统管理，不进入 Runtime source。
 
 无论选择什么实现，都必须满足：
 
@@ -270,25 +292,11 @@ text prefix:       🖥 [HOST_LABEL][category][severity]
 
 固定到 Runtime 配置的是事件字段和消息模板，不是 Telegram 专用业务代码。Bot Token、source token 和真实 `HOST_LABEL` 只存在于主机 `.env`。
 
-## 11. App 主动事件入口
+## 11. 固定 source 与日志输入
 
-当前核心配置只允许 `container-resource` 与 `container-status`，没有 App 自定义 source。未来经 Runtime 配置评审增加独立 source、token、schema 与限流后，只有需要主动 POST 的 App 才加入 `monitor-internal`：
-
-```yaml
-services:
-  app:
-    networks:
-      - app-internal
-      - monitor-internal
-
-networks:
-  app-internal:
-    external: true
-  monitor-internal:
-    external: true
-```
-
-App 只获得 Webhook 内网可达性，不获得 Docker observe 或公网能力。主动 source 必须使用自己的 token、schema、限流和 dedupe key；不得作为未经评审的 `local/` 临时扩展绕过 Doctor 的固定 source 检查。
+当前核心配置只允许 `container-resource` 与 `container-status`；启用任一日志 profile 时
+追加固定的 `container-log` source。Runtime 不提供 App 主动事件 source，也不允许业务容器
+为了发送自定义事件加入 `monitor-internal`；这类事件由 App 自身通知系统管理。
 
 ## 12. 当前主机网络映射
 
@@ -317,9 +325,11 @@ App 只获得 Webhook 内网可达性，不获得 Docker observe 或公网能力
 7. `monitor-internal` 存在且 `Internal=true`；
 8. Compose 没有 HostPort、`network_mode: host`、`pid: host`、`ipc: host` 或 privileged，且各服务满足 non-root、read-only、drop ALL、no-new-privileges 与固定网络成员关系；
 9. 只有 API Proxy 以精确、只读 bind 挂载 Docker Socket；禁止通过 `/run`、`/var/run` 或宿主根目录旁路；
-10. 当前 Compose 只有三个核心服务，不包含日志采集 service 或宿主日志挂载；
-11. 本机 Webhook 路由配置只使用环境 Secret 引用，且 source 恰为 `container-resource`、`container-status`；
-12. General Webhook checkout、Runtime gitlink 与兼容性表 revision 一致，并输出完整 Runtime/Webhook revision 供部署记录保存。
+10. 当前 Compose 只有三个核心服务，或加上选中的一个日志 adapter；日志输入仅为单个只读挂载；
+11. 本机 Webhook 路由配置只使用环境 Secret 引用；core profile 恰为两个 source，log profile
+    恰为三个 source；
+12. 日志 adapter 配置、独立 token、缓冲目录和资源上限与 profile 一致；
+13. Runtime revision 与兼容性表、启用镜像 digest 一致，并输出完整 revision。
 
 Doctor 不是运行时健康监控。Proxy Socket 可读、status monitor 最近一次采样成功、Webhook 队列可写和 Telegram 可达仍需要 healthcheck/canary 验证。
 
@@ -333,4 +343,4 @@ Doctor 不是运行时健康监控。Proxy Socket 可读、status monitor 最近
 - 磁盘故障导致 Runtime 与 Webhook 同时不可写；
 - Telegram Bot 被封禁、移出群组或 Token 被撤销且本机通知路径完全失效。
 
-这些故障需要独立于本机的外部 heartbeat、远端探针或基础设施监控。本 Runtime 不宣称替代外部可用性监控。
+这些故障需要由 General Webhook 的外部部署或基础设施监控覆盖；本 Runtime 不提供独立心跳服务。

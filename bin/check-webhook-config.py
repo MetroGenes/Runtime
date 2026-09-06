@@ -17,9 +17,7 @@ except ImportError:
     print("python3-yaml required (apt install python3-yaml)", file=sys.stderr)
     sys.exit(2)
 
-# Allowed source names evolve with the release.
-# Core sources (always required): container-resource, container-status
-# Phase 6 sources (optional): container-log (requires log_policy support in general-webhook)
+# Core always requires resource/status; one selected log adapter adds container-log.
 CORE_SOURCES = frozenset({"container-resource", "container-status"})
 OPTIONAL_SOURCES = frozenset({"container-log"})
 ALLOWED_SOURCES = CORE_SOURCES | OPTIONAL_SOURCES
@@ -30,7 +28,9 @@ def die(msg: str) -> None:
     raise SystemExit(1)
 
 
-def check(doc: dict[str, Any]) -> str:
+def check(
+    doc: dict[str, Any], *, require_log: bool = False, core_only: bool = False
+) -> str:
     sources = doc.get("sources") or []
     if not isinstance(sources, list):
         die("sources must be a list")
@@ -39,6 +39,10 @@ def check(doc: dict[str, Any]) -> str:
     for src in sources:
         if not isinstance(src, dict):
             die("each source must be a mapping")
+
+        if "type" in src:
+            die(f"{src.get('name', '<unnamed>')}: unexpected source-level type")
+
         names.append(src.get("name"))
 
     if None in names or len(names) != len(set(names)):
@@ -49,6 +53,16 @@ def check(doc: dict[str, Any]) -> str:
         die(f"sources={names}: missing required core sources {CORE_SOURCES}")
     if not names_set.issubset(ALLOWED_SOURCES):
         die(f"sources={names}: contains disallowed sources (allowed={ALLOWED_SOURCES})")
+    if require_log and names_set != ALLOWED_SOURCES:
+        die(
+            "log profile requires exactly core + container-log sources "
+            f"(got={sorted(str(n) for n in names)})"
+        )
+    if core_only and names_set != CORE_SOURCES:
+        die(
+            "core-only profile must not define container-log "
+            f"(got={sorted(str(n) for n in names)})"
+        )
 
     store = doc.get("store") or {}
     if not isinstance(store, dict) or store.get("retain_payload") is not False:
@@ -61,21 +75,54 @@ def check(doc: dict[str, Any]) -> str:
     telegram_ref_ok = False
     event_ref_ok = False
 
+    expected_tokens = {
+        "container-resource": "RESOURCE_WEBHOOK_TOKEN",
+        "container-status": "STATUS_WEBHOOK_TOKEN",
+        "container-log": "LOG_WEBHOOK_TOKEN",
+    }
+    required_extract = {
+        "category",
+        "severity",
+        "service",
+        "container",
+        "message",
+        "observed_at",
+        "dedupe_key",
+    }
+
     for src in sources:
         assert isinstance(src, dict)
-        for action in src.get("actions") or []:
+        name = str(src.get("name"))
+        auth = src.get("auth")
+        if not isinstance(auth, dict):
+            die(f"{name}: auth must be a mapping")
+        if auth.get("type") != "token" or auth.get("header") != "X-Webhook-Token":
+            die(f"{name}: auth must use X-Webhook-Token token auth")
+        expected_secret = "${" + expected_tokens[name] + "}"
+        if auth.get("secret") != expected_secret:
+            die(f"{name}: auth secret must be {expected_secret}")
+        extract = src.get("extract")
+        if not isinstance(extract, dict) or not required_extract.issubset(extract):
+            die(f"{name}: extract must contain {sorted(required_extract)}")
+
+        actions = src.get("actions")
+        if not isinstance(actions, list) or not actions:
+            die(f"{name}: at least one action is required")
+        for action in actions:
             if not isinstance(action, dict):
                 die("each action must be a mapping")
             if action.get("type") != "http":
-                continue
+                die(f"{name}: only HTTP actions are allowed")
             ua = action.get("url_allowlist") or []
             if not isinstance(ua, list) or not ua:
                 die("url_allowlist 必须非空且仅 Telegram")
             for entry in ua:
-                if not isinstance(entry, str) or "api.telegram.org" not in entry:
+                if entry != "api.telegram.org":
                     die("url_allowlist 必须非空且仅 Telegram")
             url = str(action.get("url") or "")
             body = str(action.get("body") or "")
+            if url != "https://api.telegram.org/bot${secret:TG_BOT_TOKEN}/sendMessage":
+                die(f"{name}: HTTP action must target Telegram sendMessage")
             if "${secret:TG_BOT_TOKEN}" in url or "${secret:TG_BOT_TOKEN}" in body:
                 telegram_ref_ok = True
             if "${event:category}" in body:
@@ -86,9 +133,8 @@ def check(doc: dict[str, Any]) -> str:
     if not event_ref_ok:
         die("missing hardened config: explicit event reference")
 
-    # P3 / P6 linkage: container-log filtering can be done in Vector config
-    # (via include_labels) or in general-webhook (via log_policy.mode=allowlist).
-    # If log_policy is present, validate it; otherwise assume Vector-side filtering.
+    # Filtering is adapter-owned. If a host adds Webhook log_policy as a second
+    # layer, keep it in strict allowlist mode.
     for src in sources:
         if not isinstance(src, dict) or src.get("name") != "container-log":
             continue
@@ -103,10 +149,20 @@ def check(doc: dict[str, Any]) -> str:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print(f"usage: {argv[0]} <config.yaml>", file=sys.stderr)
+    if len(argv) < 2 or len(argv) > 3:
+        print(
+            f"usage: {argv[0]} [--require-log|--core-only] <config.yaml>",
+            file=sys.stderr,
+        )
         return 2
-    path = argv[1]
+    mode = ""
+    if len(argv) == 3:
+        mode, path = argv[1], argv[2]
+        if mode not in {"--require-log", "--core-only"}:
+            print(f"unknown option: {mode}", file=sys.stderr)
+            return 2
+    else:
+        path = argv[1]
     try:
         with open(path, encoding="utf-8") as fh:
             doc = yaml.safe_load(fh) or {}
@@ -115,7 +171,7 @@ def main(argv: list[str]) -> int:
         return 1
     if not isinstance(doc, dict):
         die("config root must be a mapping")
-    print(check(doc))
+    print(check(doc, require_log=mode == "--require-log", core_only=mode == "--core-only"))
     return 0
 
 

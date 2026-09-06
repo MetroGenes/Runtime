@@ -14,7 +14,8 @@ if [[ -z "${STATUS_MONITOR_IMAGE:-}" || -z "${WEBHOOK_IMAGE:-}" ]]; then
 fi
 
 IMAGE="${STATUS_MONITOR_IMAGE:?STATUS_MONITOR_IMAGE required}"
-TARGET="${CONFORMANCE_INSPECT_CONTAINER:-runtime-general-webhook}"
+TOKEN="${DOCKER_API_TOKEN:?DOCKER_API_TOKEN required}"
+TARGET="${CONFORMANCE_INSPECT_CONTAINER:-runtime-docker-api-proxy}"
 BASE="http://docker-api-proxy:2375"
 PROBE="runtime-probe-conformance-$RANDOM"
 
@@ -29,6 +30,13 @@ proxy_wget() {
   local method=$1 path=$2
   # Discard body (events is a stream); keep status headers from stderr (-S).
   docker exec "$PROBE" wget -q -S -O /dev/null --method="$method" --timeout=5 \
+    --header="Authorization: Bearer ${TOKEN}" \
+    "${BASE}${path}" 2>&1 || true
+}
+
+proxy_wget_unauthorized() {
+  local path=$1
+  docker exec "$PROBE" wget -q -S -O /dev/null --timeout=5 \
     "${BASE}${path}" 2>&1 || true
 }
 
@@ -58,6 +66,14 @@ expect_rejected() {
 }
 
 fail=0
+unauthorized_out="$(proxy_wget_unauthorized "/_ping")"
+unauthorized_code="$(printf '%s\n' "$unauthorized_out" | awk '/^  HTTP\// {print $2; exit}')"
+if [[ "$unauthorized_code" != "401" ]]; then
+  echo "FAIL: conformance missing auth → HTTP ${unauthorized_code:-none} want 401" >&2
+  fail=1
+else
+  echo "ok: conformance missing auth → 401"
+fi
 expect_status "ping" GET "/_ping" 200 || fail=1
 expect_status "version" GET "/version" 200 || fail=1
 expect_status "info" GET "/info" 200 || fail=1
@@ -81,6 +97,7 @@ expect_rejected "logs" GET "/containers/${TARGET}/logs" || fail=1
 
 # Inspect projection: must not leak Env/Cmd/Mounts/LogPath
 proj="$(docker exec "$PROBE" wget -qO- --timeout=5 \
+  --header="Authorization: Bearer ${TOKEN}" \
   "${BASE}/containers/${TARGET}/json" 2>/dev/null || true)"
 if [[ -z "$proj" ]]; then
   echo "FAIL: conformance inspect body empty" >&2
@@ -96,5 +113,15 @@ else
     echo "ok: inspect projection omits Env/Cmd/Mounts/LogPath"
   fi
 fi
+
+info="$(docker exec "$PROBE" wget -qO- --timeout=5 \
+  --header="Authorization: Bearer ${TOKEN}" \
+  "${BASE}/info" 2>/dev/null || true)"
+for field in '"DockerRootDir"' '"RegistryConfig"' '"Name"'; do
+  if grep -q "$field" <<<"$info"; then
+    echo "FAIL: info projection leaked field $field" >&2
+    fail=1
+  fi
+done
 
 [[ "$fail" -eq 0 ]]

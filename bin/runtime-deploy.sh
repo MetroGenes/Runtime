@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Sole production deploy entry: doctor → stamp check → pull → up -d.
+# Sole production deploy entry: doctor → stamp check → pull external images →
+# up -d --wait. Local/* image overrides are assumed to have been built by the
+# explicit runtime-build.sh step and are not sent to a registry.
 # Explicitly rejects --build (IMPROVEMENT_PLAN P5).
 set -euo pipefail
 
@@ -33,6 +35,8 @@ if [[ ! -f .env ]]; then
   runtime_die "missing .env"
 fi
 
+runtime_load_dotenv .env
+
 echo "==> doctor"
 bash "${ROOT}/bin/runtime-doctor.sh"
 
@@ -56,10 +60,37 @@ if [[ "$current" != "$hash_line" ]]; then
 fi
 echo "ok: .doctor.stamp fresh and matches compose config"
 
-echo "==> pull"
-docker compose pull
+echo "==> pull external images"
+pull_services=()
+declare -A image_by_service=(
+  [general-webhook]="${WEBHOOK_IMAGE:-}"
+  [docker-api-proxy]="${DOCKER_API_PROXY_IMAGE:-}"
+  [docker-status-monitor]="${STATUS_MONITOR_IMAGE:-}"
+  [vector]="${VECTOR_IMAGE:-}"
+  [fluent-bit]="${FLUENT_BIT_IMAGE:-}"
+)
+for service in general-webhook docker-api-proxy docker-status-monitor vector fluent-bit; do
+  image="${image_by_service[$service]:-}"
+  [[ -n "$image" ]] || continue
+  # Compose omits inactive profile services from the rendered model.  Avoid a
+  # pull for them and avoid attempting to pull local development tags.
+  case "$service" in
+    vector) [[ "${COMPOSE_PROFILES:-}" == "log-vector" ]] || continue ;;
+    fluent-bit) [[ "${COMPOSE_PROFILES:-}" == "log-fluent-bit" ]] || continue ;;
+  esac
+  [[ "$image" == local/* ]] || pull_services+=("$service")
+done
+if [[ "${#pull_services[@]}" -gt 0 ]]; then
+  docker compose pull "${pull_services[@]}"
+else
+  echo "no external images selected for pull (all images are local or profile-disabled)"
+fi
 
 echo "==> up -d"
-docker compose up -d --remove-orphans
+wait_timeout="${RUNTIME_WAIT_TIMEOUT:-120}"
+if [[ ! "$wait_timeout" =~ ^[0-9]+$ ]] || [[ "$wait_timeout" -lt 1 ]]; then
+  runtime_die "RUNTIME_WAIT_TIMEOUT must be a positive integer (got ${wait_timeout})"
+fi
+docker compose up -d --remove-orphans --wait --wait-timeout "$wait_timeout"
 
 echo "deploy complete"

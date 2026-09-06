@@ -1,0 +1,127 @@
+# Runtime source routing for General Webhook.
+# Machine-local file — copy to local/general-webhook.yaml, never commit the copy.
+# Secrets stay in .env — use ${ENV_NAME} references only, never paste real tokens.
+#
+# This template: core + container-log (requires either log profile,
+# LOG_WEBHOOK_TOKEN in .env, and the matching adapter config).
+# For core-only monitoring, use general-webhook.yaml instead.
+
+server:
+  addr: ":8080"
+  max_in_flight: 16
+  max_in_flight_bytes: 33554432
+
+admin:
+  header: Authorization
+  token: ${ADMIN_TOKEN}
+
+log:
+  level: "info"
+
+store:
+  path: "data/webhook.db"
+  retention: 720h
+  retain_payload: false
+
+queue:
+  workers: 4
+  buffer: 256
+  max_retries: 2
+  retry_base: 1s
+  max_retry_delay: 15m
+  max_retry_age: 24h
+
+sources:
+  # Core: docker-status-monitor resource alerts
+  - name: container-resource
+    auth:
+      type: token
+      header: X-Webhook-Token
+      secret: ${RESOURCE_WEBHOOK_TOKEN}
+    extract:
+      category: "$.category"
+      severity: "$.severity"
+      service: "$.service"
+      container: "$.container"
+      metric: "$.metric"
+      message: "$.message"
+      observed_at: "$.observed_at"
+      dedupe_key: "$.dedupe_key"
+    rules: []
+    actions:
+      - type: http
+        url: "https://api.telegram.org/bot${secret:TG_BOT_TOKEN}/sendMessage"
+        method: POST
+        url_allowlist:
+          - "api.telegram.org"
+        headers:
+          Content-Type: application/json
+        body: |
+          {
+            "chat_id": "${secret:TG_CHAT_ID}",
+            "message_thread_id": ${secret:TG_TOPIC_ID},
+            "text": "🖥 [${secret:HOST_LABEL}][${event:category}][${event:severity}] ${event:service} ${event:metric}\ncontainer: ${event:container}\n${event:message}\nobserved_at: ${event:observed_at}\ndedupe: ${event:dedupe_key}"
+          }
+
+  # Core: docker-status-monitor lifecycle / health / OOM
+  - name: container-status
+    auth:
+      type: token
+      header: X-Webhook-Token
+      secret: ${STATUS_WEBHOOK_TOKEN}
+    extract:
+      category: "$.category"
+      severity: "$.severity"
+      service: "$.service"
+      container: "$.container"
+      event: "$.event"
+      message: "$.message"
+      observed_at: "$.observed_at"
+      dedupe_key: "$.dedupe_key"
+    rules: []
+    actions:
+      - type: http
+        url: "https://api.telegram.org/bot${secret:TG_BOT_TOKEN}/sendMessage"
+        method: POST
+        url_allowlist:
+          - "api.telegram.org"
+        headers:
+          Content-Type: application/json
+        body: |
+          {
+            "chat_id": "${secret:TG_CHAT_ID}",
+            "message_thread_id": ${secret:TG_TOPIC_ID},
+            "text": "🖥 [${secret:HOST_LABEL}][${event:category}][${event:severity}] ${event:service} ${event:event}\ncontainer: ${event:container}\n${event:message}\nobserved_at: ${event:observed_at}\ndedupe: ${event:dedupe_key}"
+          }
+
+  # Optional: selected container error logs via Vector or Fluent Bit.
+  # Filtering/redaction happens in the selected adapter config, so no product
+  # specific policy is embedded in the generic Webhook.
+  - name: container-log
+    auth:
+      type: token
+      header: X-Webhook-Token
+      secret: ${LOG_WEBHOOK_TOKEN}
+    extract:
+      category: "$.category"
+      severity: "$.severity"
+      service: "$.service"
+      container: "$.container"
+      message: "$.message"
+      observed_at: "$.observed_at"
+      dedupe_key: "$.dedupe_key"
+    rules: []
+    actions:
+      - type: http
+        url: "https://api.telegram.org/bot${secret:TG_BOT_TOKEN}/sendMessage"
+        method: POST
+        url_allowlist:
+          - "api.telegram.org"
+        headers:
+          Content-Type: application/json
+        body: |
+          {
+            "chat_id": "${secret:TG_CHAT_ID}",
+            "message_thread_id": ${secret:TG_TOPIC_ID},
+            "text": "🖥 [${secret:HOST_LABEL}][${event:category}][${event:severity}] ${event:service}\ncontainer: ${event:container}\n${event:message}\nobserved_at: ${event:observed_at}\ndedupe: ${event:dedupe_key}"
+          }

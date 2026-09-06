@@ -34,7 +34,7 @@ adapter_profiles:
     networks:
       - monitor-internal
 
-# Proxy conformance target (must be on docker-observe).
+# Proxy conformance target is explicitly opt-in but excluded by the monitor.
 conformance:
-  inspect_container: runtime-general-webhook
+  inspect_container: runtime-docker-api-proxy
   proxy_url: http://docker-api-proxy:2375

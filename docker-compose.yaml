@@ -1,11 +1,13 @@
 # Runtime performance monitoring stack.
 # Networks and permission model: NETWORK_TOPOLOGY.md
 #
-# Deploy: ./bin/runtime-deploy.sh  (doctor → stamp → pull → up -d)
+# Deploy: ./bin/runtime-deploy.sh  (doctor → stamp → pull → up -d --wait)
 # Build:  ./bin/runtime-build.sh   (explicit -f docker-compose.build.yaml)
 #
-# Log shipping is intentionally out of scope for this release.
-# See docs/CONTAINER_LOG_CONTRACT.md for a provider-neutral future event shape.
+# Log shipping is optional. Select exactly one adapter with
+# COMPOSE_PROFILES=log-vector or COMPOSE_PROFILES=log-fluent-bit.
+# Both adapters consume only the explicitly approved LOG_INPUT_DIR and post
+# normalized events to General Webhook; neither adapter has internet access.
 
 name: runtime
 
@@ -54,7 +56,9 @@ services:
       ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN in .env}
       RESOURCE_WEBHOOK_TOKEN: ${RESOURCE_WEBHOOK_TOKEN:?set RESOURCE_WEBHOOK_TOKEN in .env}
       STATUS_WEBHOOK_TOKEN: ${STATUS_WEBHOOK_TOKEN:?set STATUS_WEBHOOK_TOKEN in .env}
-      LOG_WEBHOOK_TOKEN: ${LOG_WEBHOOK_TOKEN:?set LOG_WEBHOOK_TOKEN in .env}
+      # Empty for core-only deployments; doctor requires it when a log profile
+      # is enabled.
+      LOG_WEBHOOK_TOKEN: ${LOG_WEBHOOK_TOKEN:-}
       RUNTIME_GIT_COMMIT: ${RUNTIME_GIT_COMMIT:-unknown}
       GOMEMLIMIT: ${WEBHOOK_GOMEMLIMIT:-192MiB}
       GOGC: ${WEBHOOK_GOGC:-50}
@@ -89,6 +93,10 @@ services:
     image: ${DOCKER_API_PROXY_IMAGE:?set DOCKER_API_PROXY_IMAGE in .env}
     container_name: runtime-docker-api-proxy
     hostname: docker-api-proxy
+    labels:
+      io.metrogenes.runtime.monitor: "true"
+      io.metrogenes.runtime.service: runtime-docker-api-proxy
+      io.metrogenes.runtime.lifecycle: "false"
     user: "65534:65534"
     restart: unless-stopped
     init: true
@@ -97,6 +105,9 @@ services:
     memswap_limit: "${PROXY_MEMORY_SWAP_LIMIT:-64m}"
     mem_reservation: "${PROXY_MEMORY_RESERVATION:-16m}"
     pids_limit: ${PROXY_PIDS_LIMIT:-32}
+    environment:
+      DOCKER_API_TOKEN: ${DOCKER_API_TOKEN:?set DOCKER_API_TOKEN in .env}
+      MONITOR_LABEL: ${MONITOR_LABEL:-io.metrogenes.runtime.monitor}
     # Non-root + docker.sock group. Bootstrap writes DOCKER_GID from the socket.
     group_add:
       - "${DOCKER_GID:?set DOCKER_GID in .env (run ./bin/runtime-bootstrap.sh)}"
@@ -120,7 +131,7 @@ services:
         aliases:
           - docker-api-proxy
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:2375/_ping"]
+      test: ["CMD-SHELL", "wget -q --spider --header=\"Authorization: Bearer $${DOCKER_API_TOKEN}\" http://127.0.0.1:2375/_ping"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -150,6 +161,7 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
       HOST_LABEL: ${HOST_LABEL:?set HOST_LABEL in .env}
       DOCKER_API: http://docker-api-proxy:2375
+      DOCKER_API_TOKEN: ${DOCKER_API_TOKEN:?set DOCKER_API_TOKEN in .env}
       RESOURCE_WEBHOOK_URL: http://general-webhook:8080/webhook/container-resource
       STATUS_WEBHOOK_URL: http://general-webhook:8080/webhook/container-status
       RESOURCE_WEBHOOK_TOKEN: ${RESOURCE_WEBHOOK_TOKEN:?set RESOURCE_WEBHOOK_TOKEN in .env}
@@ -166,7 +178,7 @@ services:
       ALERT_COOLDOWN: ${ALERT_COOLDOWN:-600}
       RESOURCE_RECOVERY_SAMPLES: ${RESOURCE_RECOVERY_SAMPLES:-3}
       MONITOR_LABEL: ${MONITOR_LABEL:-io.metrogenes.runtime.monitor}
-      MONITOR_EXCLUDE: ${MONITOR_EXCLUDE:-runtime-general-webhook,runtime-docker-api-proxy,runtime-docker-status-monitor}
+      MONITOR_EXCLUDE: ${MONITOR_EXCLUDE:-runtime-general-webhook,runtime-docker-api-proxy,runtime-docker-status-monitor,runtime-vector,runtime-fluent-bit}
       HOST_NCPU: ${HOST_NCPU:-}
       HOST_PROC: /host/proc
       HOST_DATA_PATH: /host/runtime-data
@@ -231,16 +243,19 @@ services:
         max-size: "5m"
         max-file: "3"
 
-  # Optional log adapter (Vector) — enabled via COMPOSE_PROFILES=log-vector
+  # Optional log adapter (Vector) — enabled via COMPOSE_PROFILES=log-vector.
+  # This is an upstream image; Runtime owns only its local config and the
+  # normalized Webhook contract. It receives no Docker socket or egress.
   vector:
     <<: *security-base
-    image: ${VECTOR_IMAGE:-timberio/vector:0.43.1-alpine}
+    image: ${VECTOR_IMAGE:-timberio/vector:0.46.1-alpine}
     container_name: runtime-vector
     hostname: vector
     user: "${RUNTIME_UID:-10002}:${RUNTIME_GID:-10002}"
     restart: unless-stopped
     init: true
     profiles: ["log-vector"]
+    command: ["--config", "/etc/vector/vector.yaml"]
     cpus: "${VECTOR_CPU_LIMIT:-0.10}"
     mem_limit: "${VECTOR_MEMORY_LIMIT:-128m}"
     memswap_limit: "${VECTOR_MEMORY_SWAP_LIMIT:-128m}"
@@ -251,7 +266,6 @@ services:
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       HOST_LABEL: ${HOST_LABEL:?set HOST_LABEL in .env}
-      DOCKER_API: http://docker-api-proxy:2375
       LOG_WEBHOOK_URL: http://general-webhook:8080/webhook/container-log
       LOG_WEBHOOK_TOKEN: ${LOG_WEBHOOK_TOKEN:-}
       VECTOR_CONFIG_DIR: /etc/vector
@@ -262,6 +276,12 @@ services:
         bind:
           create_host_path: false
       - type: bind
+        source: ${LOG_INPUT_DIR:-/data/runtime/log-inputs}
+        target: /var/log/runtime-inputs
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
         source: ./local/vector/vector.yaml
         target: /etc/vector/vector.yaml
         read_only: true
@@ -269,11 +289,7 @@ services:
           create_host_path: false
     networks:
       monitor-internal:
-    expose:
-      - "8686"
     depends_on:
-      docker-api-proxy:
-        condition: service_healthy
       general-webhook:
         condition: service_healthy
     healthcheck:
@@ -282,6 +298,70 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+  # Optional log adapter (Fluent Bit) — enabled via
+  # COMPOSE_PROFILES=log-fluent-bit. This is the lightweight alternative to
+  # Vector and uses the same normalized event contract.
+  fluent-bit:
+    <<: *security-base
+    image: ${FLUENT_BIT_IMAGE:-fluent/fluent-bit:3.2.10}
+    container_name: runtime-fluent-bit
+    hostname: fluent-bit
+    user: "${RUNTIME_UID:-10002}:${RUNTIME_GID:-10002}"
+    restart: unless-stopped
+    init: true
+    profiles: ["log-fluent-bit"]
+    command: ["-c", "/fluent-bit/etc/fluent-bit.conf"]
+    cpus: "${FLUENT_BIT_CPU_LIMIT:-0.05}"
+    mem_limit: "${FLUENT_BIT_MEMORY_LIMIT:-64m}"
+    memswap_limit: "${FLUENT_BIT_MEMORY_SWAP_LIMIT:-64m}"
+    mem_reservation: "${FLUENT_BIT_MEMORY_RESERVATION:-16m}"
+    pids_limit: ${FLUENT_BIT_PIDS_LIMIT:-32}
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=4m,mode=1777
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      LOG_WEBHOOK_TOKEN: ${LOG_WEBHOOK_TOKEN:-}
+    volumes:
+      - type: bind
+        source: ${FLUENT_BIT_DATA_DIR:-/data/runtime/fluent-bit}
+        target: /var/lib/fluent-bit
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./local/fluent-bit/fluent-bit.conf
+        target: /fluent-bit/etc/fluent-bit.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./local/fluent-bit/normalize.lua
+        target: /fluent-bit/etc/normalize.lua
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${LOG_INPUT_DIR:-/data/runtime/log-inputs}
+        target: /var/log/runtime-inputs
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      monitor-internal:
+    depends_on:
+      general-webhook:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/fluent-bit/bin/fluent-bit", "--dry-run", "-c", "/fluent-bit/etc/fluent-bit.conf"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     logging:
       driver: json-file
       options:

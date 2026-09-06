@@ -8,6 +8,8 @@ data/
 backups/
 *.db
 *.db-journal
+*.db-wal
+*.db-shm
 *.bak
 *.log
 .idea/
@@ -18,7 +20,11 @@ RUNTIME_PLAN.md
 NETWORK_TOPOLOGY.md
 README.md
 
-# Exclude host-local config, then whitelist only the routing YAML for webhook build.
-# That file must not contain real secrets — only ${ENV} or secret file paths.
-local/*
-!local/general-webhook.yaml
+# Host-local routing and adapter configuration never enters an image context.
+local/
+.agents/
+.codex/
+.claude/
+artifacts/
+components/
+REVIEW*.md

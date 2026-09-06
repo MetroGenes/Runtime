@@ -1,4 +1,4 @@
-# Injects container-log with type: before name: — regex gates miss this; YAML must catch it.
+# Injects an unsupported source-level type field that a text-only gate could miss.
 server:
   addr: ":8080"
 

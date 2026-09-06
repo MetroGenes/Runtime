@@ -1,9 +1,11 @@
-# Runtime source routing for General Webhook (core performance monitoring).
-# Copy to local/general-webhook.yaml and rebuild the webhook image after edits.
-# Secrets must stay in .env / *_FILE — never paste real tokens here.
+# Runtime source routing for General Webhook.
+# Machine-local file — copy to local/general-webhook.yaml, never commit the copy.
+# Secrets stay in .env — use ${ENV_NAME} references only, never paste real tokens.
 #
-# Core sources only. This release has no log source or fixed log provider; see
-# docs/CONTAINER_LOG_CONTRACT.md for the future provider-neutral extension port.
+# This template: core sources only (container-resource, container-status).
+# For log shipping, use general-webhook.with-log.yaml instead, plus one of
+# COMPOSE_PROFILES=log-vector or COMPOSE_PROFILES=log-fluent-bit and the
+# matching adapter config.
 
 server:
   addr: ":8080"

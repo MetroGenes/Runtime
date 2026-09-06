@@ -15,6 +15,39 @@ import (
 	"time"
 )
 
+type statusRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn statusRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return fn(req)
+}
+
+func TestDockerGETSendsBearerToken(t *testing.T) {
+	const token = "docker-api-token-used-by-status-monitor"
+	var gotAuthorization string
+	client := &http.Client{Transport: statusRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		gotAuthorization = req.Header.Get("Authorization")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+			Request:    req,
+		}, nil
+	})}
+	var result struct {
+		OK bool `json:"ok"`
+	}
+	cfg := config{dockerAPI: "http://docker-api-proxy:2375", dockerAPIToken: token}
+	if err := dockerGET(context.Background(), client, cfg, "/version", &result); err != nil {
+		t.Fatal(err)
+	}
+	if gotAuthorization != "Bearer "+token {
+		t.Fatalf("Authorization=%q, want bearer token", gotAuthorization)
+	}
+	if !result.OK {
+		t.Fatal("Docker response was not decoded")
+	}
+}
+
 func TestValidateConfigRejectsBadInterval(t *testing.T) {
 	cfg := config{
 		cpuWarn: 70, cpuCrit: 90,

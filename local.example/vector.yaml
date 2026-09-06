@@ -1,5 +1,6 @@
 # Runtime Vector config — copy to local/vector/vector.yaml
-# Bind approved host log dirs into /var/log/runtime-inputs/<service>/ (read-only).
+# Vector is the medium-footprint adapter. Bind approved host log dirs into
+# /var/log/runtime-inputs/<service>/ (read-only) through LOG_INPUT_DIR.
 # Secrets come from the container environment (LOG_WEBHOOK_TOKEN), not this file.
 
 data_dir: /var/lib/vector
@@ -17,6 +18,8 @@ sources:
       - /var/log/runtime-inputs/**/*.txt
     read_from: end
     ignore_checkpoints: false
+    max_line_bytes: 65536
+    ignore_older: 86400
     oldest_first: true
     fingerprint:
       strategy: device_and_inode
@@ -27,19 +30,23 @@ transforms:
     inputs:
       - runtime_inputs
     condition: |
-      match(string!(.message), r'(?i)(\berror\b|\bfatal\b|\bpanic\b|\bcrit(?:ical)?\b|\[err\]|\[error\]|\[crit\]|\[emerg\]|" (5[0-9]{2}) )')
+      match(string!(.message), r'(?i)(\berror\b|\bfatal\b|\bpanic\b|\bcrit(?:ical)?\b|\[err\]|\[error\]|\[crit\]|\[emerg\]|\b5[0-9]{2}\b)')
 
   to_runtime_log:
     type: remap
+    drop_on_error: true
+    drop_on_abort: true
     inputs:
       - filter_errors
     source: |
       raw = string!(.message)
+      critical = match(raw, r'(?i)(\bfatal\b|\bpanic\b|\bcrit(?:ical)?\b|\[emerg\]|\[crit\])')
       # Avoid bare dollar signs here: Vector env-interpolates config before VRL runs.
-      raw = replace(raw, r'(?i)(authorization|cookie|x-webhook-token|api[_-]?key|token|password|secret)\s*[:=]\s*\S+', "[REDACTED_SECRET]")
-      raw = replace(raw, r'(?i)bearer\s+[A-Za-z0-9._\-+/=]+', "Bearer [REDACTED]")
+      raw = replace(raw, r'(?i)bearer\s+\S+', "Bearer [REDACTED]")
+      raw = replace(raw, r'(?i)(authorization|cookie|x-webhook-token|api[_-]?key|token|password|secret)["\x27]?\s*[:=]\s*[^\r\n]*', "[REDACTED_SECRET]")
       if length(raw) > 800 {
-        raw = slice!(raw, 0, 800) + "…"
+        # Slice by bytes; discard the replacement for any split UTF-8 suffix.
+        raw = replace(slice!(raw, 0, 797), r'\x{FFFD}$$', "") + "…"
       }
 
       file_path = string(.file) ?? ""
@@ -49,12 +56,12 @@ transforms:
         service = string!(parts[4])
       }
       # Doubled dollar becomes a literal end-anchor after Vector env interpolation.
-      if match(service, r'(?i)^(runtime|general-webhook|docker-api-proxy|docker-status-monitor|vector)$$') {
+      if service == "unknown" || match(service, r'(?i)^(runtime(?:-.*)?|general-webhook|docker-api-proxy|docker-status-monitor|vector|fluent-bit)$$') {
         abort
       }
 
       sev = "warn"
-      if match(raw, r'(?i)(\bfatal\b|\bpanic\b|\bcrit(?:ical)?\b|\[emerg\]|\[crit\])') {
+      if critical {
         sev = "critical"
       }
 
@@ -77,7 +84,7 @@ transforms:
       - to_runtime_log
     threshold: 3
     window_secs: 60
-    key_field: service
+    key_field: "{{ service }}"
 
 sinks:
   webhook_container_log:
@@ -88,6 +95,10 @@ sinks:
     method: post
     encoding:
       codec: json
+    # With one event per batch, this is one JSON object plus a newline.
+    # The HTTP sink's default JSON framing wraps even a single event in an array.
+    framing:
+      method: newline_delimited
     batch:
       max_events: 1
     request:

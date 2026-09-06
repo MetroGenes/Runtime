@@ -1,6 +1,14 @@
 # Runtime
 
-Debian 12 单机 Docker 性能监控与通知基础层。发布物是本 Git 仓库，目标主机 `git pull` 后按本机 `.env` / `local/` 配置，用 Dockerfile 本地构建并由 `docker-compose.yaml` 编排。
+Runtime 是 Debian 12 单机 Docker 的基础层：它通过受限 Docker observe API
+监管宿主机和明确 opt-in 的业务容器 CPU/MEM/生命周期，并把资源/状态以及
+选定的错误日志交给外部 General Webhook，再由 Webhook 持久入队并投递到指定
+Telegram 话题。Runtime 不把业务 App、Telegram 逻辑或日志产品烘焙进自己的
+镜像。
+
+发布物是本 Git 仓库。新机只需准备 `.env`，运行一次
+`sudo ./bin/runtime-install.sh`；Runtime 自有镜像和可选日志 adapter 都按
+配置从外部 registry 拉取（`local/*` 仅用于明确的本地开发构建）。
 
 ## 服务
 
@@ -9,47 +17,68 @@ Debian 12 单机 Docker 性能监控与通知基础层。发布物是本 Git 仓
 | `general-webhook` | 事件鉴权、SQLite 队列、Telegram 通知 | `monitor-internal`, `runtime-egress` |
 | `docker-api-proxy` | Docker Socket 唯一持有者，GET 观察 API 白名单 | `docker-observe` |
 | `docker-status-monitor` | 宿主 CPU/MEM/load/磁盘 + opt-in 容器指标与 lifecycle | `monitor-internal`, `docker-observe` |
-| `vector` *(可选)* | 日志采集转 Webhook，`COMPOSE_PROFILES=log-vector` 启用 | `monitor-internal` |
+| `vector` *(可选)* | 中等资源日志采集/脱敏/磁盘缓冲，`COMPOSE_PROFILES=log-vector` 启用 | `monitor-internal` |
+| `fluent-bit` *(可选)* | 轻量日志采集/脱敏/HTTP，`COMPOSE_PROFILES=log-fluent-bit` 启用 | `monitor-internal` |
 
-## 首次部署
+## 首次部署（快速路径）
 
 ```sh
 git clone git@github.com:MetroGenes/Runtime.git /opt/runtime
 cd /opt/runtime
 cp .env.example .env && chmod 600 .env
-# 编辑 .env：HOST_LABEL、TG_*、ADMIN_TOKEN、RESOURCE/STATUS tokens、数据路径
-sudo ./bin/runtime-bootstrap.sh
-./bin/runtime-doctor.sh
-docker compose config -q
-./bin/runtime-build.sh
-./bin/runtime-deploy.sh
+# 编辑 .env：HOST_LABEL、TG_*、ADMIN_TOKEN、DOCKER_API_TOKEN、RESOURCE/STATUS tokens、数据路径
+sudo ./bin/runtime-install.sh
 ```
 
+`runtime-install.sh` 不会生成或覆盖 Secret：第一次运行只创建安全的 `.env`
+并提示填写；再次运行会幂等执行 bootstrap → doctor →（必要时构建 `local/*`）
+→ 拉取外部镜像 → `compose up --wait`。已有配置的主机也可继续分别运行
+`runtime-bootstrap.sh`、`runtime-doctor.sh` 和 `runtime-deploy.sh`。
+
+如果 GHCR 是私有仓库，先在目标机执行 `docker login ghcr.io`。生产环境必须把
+所有启用镜像固定为已验证的 `@sha256` digest；仅本地开发可设置
+`RUNTIME_ALLOW_UNPINNED_IMAGES=1`。`.env.example` 中两个 Runtime 自有镜像使用
+`:release-pending` 哨兵值；包含本次修复的 CI 镜像发布后，必须先替换为其 manifest
+digest，Doctor 才会允许生产部署。
+
 ## 日常更新
+
+更新前先让主机 `.env` 的键集合与当前 `.env.example` 对齐；严格 dotenv
+解析器会拒绝已废弃或未知的键，但不会自行改写主机配置。
 
 ```sh
 git pull --ff-only
 ./bin/runtime-doctor.sh
-./bin/runtime-build.sh
+# 只有使用 local/* 开发镜像时才需要设置 RUNTIME_ALLOW_UNPINNED_IMAGES=1 并 build
 ./bin/runtime-deploy.sh
 ```
 
-## 可选日志采集（Vector）
+## 可选日志采集（Vector 或 Fluent Bit）
 
 ```sh
-# .env 设置
-COMPOSE_PROFILES=log-vector
+# .env 设置（只能选择一个）
+COMPOSE_PROFILES=log-vector       # 中等性能 Vector
+# COMPOSE_PROFILES=log-fluent-bit # 轻量 Fluent Bit
+LOG_INPUT_DIR=/data/runtime/log-inputs
 VECTOR_DATA_DIR=/data/runtime/vector
 LOG_WEBHOOK_TOKEN=<独立 token，至少 16 字节>
 
-# local/ 补充配置
+# local/ 补充配置（bootstrap 已自动选择/复制时可跳过）
+# Vector:
 cp local.example/vector.yaml local/vector/vector.yaml
-# 并在 local/general-webhook.yaml 追加 container-log source
+# Fluent Bit:
+# cp local.example/fluent-bit/fluent-bit.conf local/fluent-bit/fluent-bit.conf
+# cp local.example/fluent-bit/normalize.lua local/fluent-bit/normalize.lua
 
-# 重新 build 并部署
-./bin/runtime-build.sh
+# 使用本地 adapter 配置时无需重建外部 adapter；local/* Runtime 镜像才需要：
+# RUNTIME_ALLOW_UNPINNED_IMAGES=1 ./bin/runtime-build.sh
 ./bin/runtime-deploy.sh
 ```
+
+只把明确批准的日志放进 `LOG_INPUT_DIR/<service>/*.log` 或 `.txt`。两个
+adapter 都过滤 error/fatal/panic、截断并脱敏后发送 `runtime.log.v1`；它们
+不挂 Docker Socket、不读取 `/var/lib/docker/containers`，也没有 Telegram
+出网权限。删除或停用 profile 不会影响三个核心服务。
 
 ## 机器间迁移
 
@@ -61,7 +90,6 @@ rsync -av .env newhost:/opt/runtime/.env
 # 新机上：
 sudo ./bin/runtime-bootstrap.sh
 ./bin/runtime-doctor.sh
-./bin/runtime-build.sh
 ./bin/runtime-deploy.sh
 ```
 
@@ -76,7 +104,18 @@ labels:
   io.metrogenes.runtime.lifecycle: "true"
 ```
 
-只有主动 POST 事件的容器才需要加入外部网络 `monitor-internal`。
+被采集的 App 日志采用同一主机目录约定（示例）：
+
+```yaml
+services:
+  myapp:
+    volumes:
+      - /data/runtime/log-inputs/myapp:/var/log/myapp
+```
+
+App 自己负责把需要上报的错误日志写入该目录；普通 stdout 不会被 Runtime
+自动扫描。目录必须由主机运维显式批准，避免把密码、Token 或整棵宿主日志树
+暴露给 adapter。
 
 ## 文档
 
@@ -86,3 +125,6 @@ labels:
 | [RUNTIME_PLAN.md](RUNTIME_PLAN.md) | 仓库边界与设计决策 |
 | [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | 组件版本兼容性表 |
 | [docs/CONTAINER_LOG_CONTRACT.md](docs/CONTAINER_LOG_CONTRACT.md) | 日志扩展契约（供应商中立） |
+| [docs/adr/0002-external-log-adapters.md](docs/adr/0002-external-log-adapters.md) | 外部日志 adapter 决策与验收 |
+| [docs/OPERATIONS.md](docs/OPERATIONS.md) | Debian 发布 canary 与故障恢复验收 |
+| [docs/AUDIT_REMEDIATION.md](docs/AUDIT_REMEDIATION.md) | `REVIEW.md` 发现项处置记录与发布前限制 |

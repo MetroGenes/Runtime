@@ -29,6 +29,9 @@ def valid_model():
         "docker-api-proxy": secured_service(["docker-observe"]),
         "docker-status-monitor": secured_service(["monitor-internal", "docker-observe"]),
     }
+    services["general-webhook"]["image"] = "example/webhook:1"
+    services["docker-api-proxy"]["image"] = "example/proxy:1"
+    services["docker-status-monitor"]["image"] = "example/monitor:1"
     services["docker-api-proxy"]["volumes"] = [
         {
             "type": "bind",
@@ -86,6 +89,190 @@ class ComposePolicyTests(unittest.TestCase):
             }
         ]
         self.assertEqual(POLICY.validate(model), [])
+
+    def test_allows_hardened_vector_adapter(self):
+        model = valid_model()
+        model["services"]["vector"] = secured_service(["monitor-internal"])
+        model["services"]["vector"].update(
+            {
+                "image": "timberio/vector:0.46.1-alpine",
+                "profiles": ["log-vector"],
+                "cpus": 0.10,
+                "mem_limit": "128m",
+                "pids_limit": 64,
+                "volumes": [
+                    {"source": "/data/runtime/vector", "target": "/var/lib/vector"},
+                    {
+                        "source": "/data/runtime/log-inputs",
+                        "target": "/var/log/runtime-inputs",
+                        "read_only": True,
+                    },
+                    {
+                        "source": "/opt/runtime/local/vector/vector.yaml",
+                        "target": "/etc/vector/vector.yaml",
+                        "read_only": True,
+                    },
+                ],
+            }
+        )
+        self.assertEqual(POLICY.validate(model), [])
+
+    def test_allows_hardened_fluent_bit_adapter(self):
+        model = valid_model()
+        model["services"]["fluent-bit"] = secured_service(["monitor-internal"])
+        model["services"]["fluent-bit"].update(
+            {
+                "image": "fluent/fluent-bit:3.2.10",
+                "profiles": ["log-fluent-bit"],
+                "cpus": 0.05,
+                "mem_limit": "64m",
+                "pids_limit": 32,
+                "volumes": [
+                    {"source": "/data/runtime/fluent-bit", "target": "/var/lib/fluent-bit"},
+                    {
+                        "source": "/data/runtime/log-inputs",
+                        "target": "/var/log/runtime-inputs",
+                        "read_only": True,
+                    },
+                    {
+                        "source": "/opt/runtime/local/fluent-bit/fluent-bit.conf",
+                        "target": "/fluent-bit/etc/fluent-bit.conf",
+                        "read_only": True,
+                    },
+                    {
+                        "source": "/opt/runtime/local/fluent-bit/normalize.lua",
+                        "target": "/fluent-bit/etc/normalize.lua",
+                        "read_only": True,
+                    },
+                ],
+            }
+        )
+        self.assertEqual(POLICY.validate(model), [])
+
+    def test_rejects_writable_log_input(self):
+        model = valid_model()
+        model["services"]["vector"] = secured_service(["monitor-internal"])
+        model["services"]["vector"].update(
+            {
+                "image": "timberio/vector:0.46.1-alpine",
+                "profiles": ["log-vector"],
+                "cpus": 0.10,
+                "mem_limit": "128m",
+                "pids_limit": 64,
+                "volumes": [
+                    {"source": "/data/runtime/vector", "target": "/var/lib/vector"},
+                    {"source": "/data/runtime/log-inputs", "target": "/var/log/runtime-inputs"},
+                    {
+                        "source": "/opt/runtime/local/vector/vector.yaml",
+                        "target": "/etc/vector/vector.yaml",
+                        "read_only": True,
+                    },
+                ],
+            }
+        )
+        self.assertTrue(
+            any(
+                "/var/log/runtime-inputs mount must be read_only" in error
+                for error in POLICY.validate(model)
+            )
+        )
+
+    def test_rejects_latest_adapter_image(self):
+        model = valid_model()
+        model["services"]["vector"] = secured_service(["monitor-internal"])
+        model["services"]["vector"].update(
+            {
+                "image": "timberio/vector:latest",
+                "profiles": ["log-vector"],
+                "cpus": 0.10,
+                "mem_limit": "128m",
+                "pids_limit": 64,
+                "volumes": [
+                    {"source": "/data/runtime/vector", "target": "/var/lib/vector"},
+                    {
+                        "source": "/data/runtime/log-inputs",
+                        "target": "/var/log/runtime-inputs",
+                        "read_only": True,
+                    },
+                    {
+                        "source": "/opt/runtime/local/vector/vector.yaml",
+                        "target": "/etc/vector/vector.yaml",
+                        "read_only": True,
+                    },
+                ],
+            }
+        )
+        self.assertTrue(any("latest" in e for e in POLICY.validate(model)))
+
+    def test_rejects_implicit_latest_core_image(self):
+        model = valid_model()
+        model["services"]["general-webhook"]["image"] = "example/webhook"
+        self.assertTrue(any("implicit latest" in e for e in POLICY.validate(model)))
+
+    def test_rejects_adapter_resource_limit_above_adr(self):
+        model = valid_model()
+        model["services"]["fluent-bit"] = secured_service(["monitor-internal"])
+        model["services"]["fluent-bit"].update(
+            {
+                "image": "fluent/fluent-bit:3.2.10",
+                "profiles": ["log-fluent-bit"],
+                "cpus": 0.06,
+                "mem_limit": "65m",
+                "pids_limit": 33,
+                "volumes": [
+                    {"source": "/data/runtime/fluent-bit", "target": "/var/lib/fluent-bit"},
+                    {
+                        "source": "/data/runtime/log-inputs",
+                        "target": "/var/log/runtime-inputs",
+                        "read_only": True,
+                    },
+                    {
+                        "source": "/opt/runtime/local/fluent-bit/fluent-bit.conf",
+                        "target": "/fluent-bit/etc/fluent-bit.conf",
+                        "read_only": True,
+                    },
+                    {
+                        "source": "/opt/runtime/local/fluent-bit/normalize.lua",
+                        "target": "/fluent-bit/etc/normalize.lua",
+                        "read_only": True,
+                    },
+                ],
+            }
+        )
+        errors = POLICY.validate(model)
+        self.assertTrue(any("cpus" in error for error in errors))
+        self.assertTrue(any("mem_limit" in error for error in errors))
+        self.assertTrue(any("pids_limit" in error for error in errors))
+
+    def test_rejects_unexpected_adapter_mount(self):
+        model = valid_model()
+        model["services"]["vector"] = secured_service(["monitor-internal"])
+        model["services"]["vector"].update(
+            {
+                "image": "timberio/vector:0.46.1-alpine",
+                "profiles": ["log-vector"],
+                "cpus": 0.10,
+                "mem_limit": "128m",
+                "pids_limit": 64,
+                "volumes": [
+                    {"source": "/data/runtime/vector", "target": "/var/lib/vector"},
+                    {
+                        "source": "/data/runtime/log-inputs",
+                        "target": "/var/log/runtime-inputs",
+                        "read_only": True,
+                    },
+                    {
+                        "source": "/opt/runtime/local/vector/vector.yaml",
+                        "target": "/etc/vector/vector.yaml",
+                        "read_only": True,
+                    },
+                    {"source": "/etc", "target": "/host/etc", "read_only": True},
+                ],
+            }
+        )
+        self.assertTrue(
+            any("unexpected volume target" in error for error in POLICY.validate(model))
+        )
 
 
 if __name__ == "__main__":

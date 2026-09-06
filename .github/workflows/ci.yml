@@ -3,11 +3,12 @@ name: ci
 on:
   push:
     branches: [main]
+    tags: ['[0-9]*.[0-9]*.[0-9]*']
   pull_request:
 
 permissions:
   contents: read
-  packages: write
+  packages: read
 
 jobs:
   go:
@@ -20,7 +21,6 @@ jobs:
           - docker/docker-status-monitor
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -53,16 +53,22 @@ jobs:
       ADMIN_TOKEN: admin-token-for-ci-123456
       RESOURCE_WEBHOOK_TOKEN: resource-token-for-ci-123456
       STATUS_WEBHOOK_TOKEN: status-token-for-ci-123456
+      DOCKER_API_TOKEN: docker-api-token-for-ci-012345678901234567890123
+      LOG_WEBHOOK_TOKEN: log-token-for-ci-123456
       RUNTIME_DATA_ROOT: /tmp/runtime-ci
       WEBHOOK_DATA_DIR: /tmp/runtime-ci/webhook
       STATUS_DATA_DIR: /tmp/runtime-ci/status
-      WEBHOOK_IMAGE: ghcr.io/metrogenes/general_webhook:main
+      VECTOR_DATA_DIR: /tmp/runtime-ci/vector
+      FLUENT_BIT_DATA_DIR: /tmp/runtime-ci/fluent-bit
+      LOG_INPUT_DIR: /tmp/runtime-ci/log-inputs
+      WEBHOOK_IMAGE: ghcr.io/metrogenes/general_webhook@sha256:49136f15d8f354afa3fd324658fb115ac22185b3e89a8d70c010c438d87de06c
       DOCKER_API_PROXY_IMAGE: local/runtime-docker-api-proxy:ci
       STATUS_MONITOR_IMAGE: local/runtime-docker-status-monitor:ci
+      VECTOR_IMAGE: timberio/vector@sha256:ca248fb6b6839d8a02b487a3abe3f612c8f97fe164b7a7ccbf8f795eda0d935d
+      FLUENT_BIT_IMAGE: fluent/fluent-bit@sha256:d6dec000c4929a439562525728c708f6e99800d7ddc82efd6aa4f45f3a20b562
       DOCKER_GID: "999"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -70,13 +76,15 @@ jobs:
           cache: false
 
       - name: Prepare host-local examples
-        run: cp config/general-webhook.yaml.example local/general-webhook.yaml
+        run: |
+          mkdir -p local
+          cp local.example/general-webhook.yaml local/general-webhook.yaml
 
       - name: Shell checks
         run: |
           shellcheck bin/*.sh bin/lib/*.sh tests/*.sh tests/doctor/*.sh
           bash tests/test_runtime_common.sh
-          bash -n bin/runtime-deploy.sh bin/runtime-build.sh bin/runtime-heartbeat.sh bin/runtime-live-checks.sh bin/runtime-proxy-conformance.sh
+          for script in bin/*.sh bin/lib/*.sh tests/*.sh tests/doctor/*.sh; do bash -n "$script"; done
 
       - name: Install python3-yaml
         run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml
@@ -88,7 +96,9 @@ jobs:
         run: |
           python3 -m unittest discover -s tests/doctor -p 'test_*.py' -v
           bash tests/doctor/test_debian_gate.sh
-          python3 bin/check-webhook-config.py config/general-webhook.yaml.example
+          bash tests/doctor/test_install_gate.sh
+          python3 bin/check-webhook-config.py --core-only local.example/general-webhook.yaml
+          python3 bin/check-webhook-config.py --require-log local.example/general-webhook.with-log.yaml
 
       - name: Validate hardened Webhook config
         env:
@@ -96,23 +106,45 @@ jobs:
           RESOURCE_WEBHOOK_TOKEN: resource-token-for-ci-123456
           STATUS_WEBHOOK_TOKEN: status-token-for-ci-123456
           LOG_WEBHOOK_TOKEN: log-token-for-ci-123456
+          DOCKER_API_TOKEN: docker-api-token-for-ci-012345678901234567890123
           TG_BOT_TOKEN: 123456789:CI_TEST_TOKEN_VALUE
           TG_CHAT_ID: "-100123456789"
           TG_TOPIC_ID: "361"
           HOST_LABEL: ci-host
         run: |
-          docker run --rm \
-            --entrypoint /app/webhook \
-            -v "$PWD/config/general-webhook.yaml.example:/cfg/webhooks.yaml:ro" \
-            -e ADMIN_TOKEN -e RESOURCE_WEBHOOK_TOKEN -e STATUS_WEBHOOK_TOKEN \
-            -e LOG_WEBHOOK_TOKEN -e TG_BOT_TOKEN -e TG_CHAT_ID -e TG_TOPIC_ID -e HOST_LABEL \
-            ghcr.io/metrogenes/general_webhook:main \
-            -check-config -config /cfg/webhooks.yaml
+          for config in general-webhook.yaml general-webhook.with-log.yaml; do
+            docker run --rm \
+              --entrypoint /app/webhook \
+              -v "$PWD/local.example/$config:/cfg/webhooks.yaml:ro" \
+              -e ADMIN_TOKEN -e RESOURCE_WEBHOOK_TOKEN -e STATUS_WEBHOOK_TOKEN \
+              -e LOG_WEBHOOK_TOKEN -e TG_BOT_TOKEN -e TG_CHAT_ID -e TG_TOPIC_ID -e HOST_LABEL \
+              ghcr.io/metrogenes/general_webhook@sha256:49136f15d8f354afa3fd324658fb115ac22185b3e89a8d70c010c438d87de06c \
+              -check-config -config /cfg/webhooks.yaml
+          done
 
       - name: Validate core Compose model
         env:
           COMPOSE_PROFILES: ""
         run: |
+          docker compose config -q
+          docker compose config --format json | python3 bin/runtime-compose-policy.py
+
+      - name: Validate Vector Compose model
+        env:
+          COMPOSE_PROFILES: log-vector
+        run: |
+          mkdir -p local/vector
+          cp local.example/vector.yaml local/vector/vector.yaml
+          docker compose config -q
+          docker compose config --format json | python3 bin/runtime-compose-policy.py
+
+      - name: Validate Fluent Bit Compose model
+        env:
+          COMPOSE_PROFILES: log-fluent-bit
+        run: |
+          mkdir -p local/fluent-bit
+          cp local.example/fluent-bit/fluent-bit.conf local/fluent-bit/fluent-bit.conf
+          cp local.example/fluent-bit/normalize.lua local/fluent-bit/normalize.lua
           docker compose config -q
           docker compose config --format json | python3 bin/runtime-compose-policy.py
 
@@ -124,9 +156,31 @@ jobs:
             exit 1
           fi
 
+  runtime-canary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.26.5"
+          cache: false
+
+      - name: Install python3-yaml
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml
+
+      - name: Build canary images
+        run: |
+          docker info
+          docker build -f docker/docker-api-proxy/Dockerfile -t local/runtime-docker-api-proxy:audit-1.0.0 .
+          docker build -f docker/docker-status-monitor/Dockerfile -t local/runtime-docker-status-monitor:audit-1.0.0 .
+
+      - name: Runtime canary
+        run: python3 tests/integration/runtime_canary.py
+
   build-and-push:
-    needs: [go, runtime-policy]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [go, runtime-policy, runtime-canary]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -142,7 +196,8 @@ jobs:
             image: ghcr.io/metrogenes/runtime-docker-status-monitor
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
+
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
 
       - uses: docker/setup-buildx-action@988b5a0280414f521da01fcc63a27aeeb4b104db # v3
 
@@ -156,11 +211,14 @@ jobs:
         id: meta
         with:
           images: ${{ matrix.service.image }}
+          flavor: latest=false
           tags: |
-            type=raw,value=main
-            type=sha,prefix={{branch}}-
+            type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' }}
+            type=sha,prefix=sha-
+            type=semver,pattern={{version}}
 
       - uses: docker/build-push-action@4f58ea79222b3b9dc2c8bbdd6debcef730109a75 # v6
+        id: build
         with:
           context: .
           file: ${{ matrix.service.dockerfile }}
@@ -172,3 +230,19 @@ jobs:
           sbom: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Verify published image
+        env:
+          IMAGE: ${{ matrix.service.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          docker buildx imagetools inspect "$IMAGE@$DIGEST" --raw > manifest.json
+          python3 - <<'PY'
+          import json
+          with open('manifest.json') as stream:
+              manifest = json.load(stream)
+          platforms = {(m.get('platform', {}).get('os'), m.get('platform', {}).get('architecture')) for m in manifest['manifests']}
+          assert {('linux', 'amd64'), ('linux', 'arm64')} <= platforms, platforms
+          PY
+          docker pull --platform linux/amd64 "$IMAGE@$DIGEST"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE@$DIGEST")" = "$GITHUB_SHA"

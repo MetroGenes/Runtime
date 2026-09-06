@@ -19,6 +19,12 @@ sources:
       secret: ${RESOURCE_WEBHOOK_TOKEN}
     extract:
       category: "$.category"
+      severity: "$.severity"
+      service: "$.service"
+      container: "$.container"
+      message: "$.message"
+      observed_at: "$.observed_at"
+      dedupe_key: "$.dedupe_key"
     rules: []
     actions:
       - type: http
@@ -36,6 +42,12 @@ sources:
       secret: ${STATUS_WEBHOOK_TOKEN}
     extract:
       category: "$.category"
+      severity: "$.severity"
+      service: "$.service"
+      container: "$.container"
+      message: "$.message"
+      observed_at: "$.observed_at"
+      dedupe_key: "$.dedupe_key"
     rules: []
     actions:
       - type: http

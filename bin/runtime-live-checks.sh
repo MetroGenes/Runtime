@@ -22,9 +22,15 @@ runtime_live_checks() {
     python3 -c "
 import yaml, sys
 doc = yaml.safe_load(open(sys.argv[1], encoding='utf-8'))
-for m in doc['networks'][sys.argv[2]]['members']:
+net = sys.argv[2]
+profiles = [p for p in sys.argv[3].split(',') if p]
+members = list(doc['networks'][net]['members'])
+for profile, spec in (doc.get('adapter_profiles') or {}).items():
+    if profile in profiles and net in (spec.get('networks') or []):
+        members.append(spec['service'])
+for m in members:
     print(m)
-" "$topology" "$1" | sort -u
+" "$topology" "$1" "${COMPOSE_PROFILES:-}" | sort -u
   }
 
   _spec_internal() {
@@ -47,21 +53,22 @@ print(str(doc['networks'][sys.argv[2]]['internal']).lower())
 
     miss="$(comm -23 <(_spec_members "$net") <(_live_members "$net") || true)"
     extra="$(comm -13 <(_spec_members "$net") <(_live_members "$net") || true)"
-    [[ -z "$miss" ]] || die "$net 缺少成员: $(echo "$miss")"
-    [[ -z "$extra" ]] || die "$net 多出成员: $(echo "$extra")"
+    [[ -z "$miss" ]] || die "$net 缺少成员: $miss"
+    [[ -z "$extra" ]] || die "$net 多出成员: $extra"
     ok "$net members match topology"
   done
 
   # docker.sock holders (cover §13.9 /run bypass)
-  local holders="" c
+  local -a holders=()
+  local c
   while read -r c; do
     [[ -n "$c" ]] || continue
     if docker inspect "$c" -f '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' \
       | grep -Eq '/(var/)?run/docker\.sock$'; then
-      holders="$holders $c"
+      holders+=("$c")
     fi
   done < <(docker ps --format '{{.Names}}')
-  extra="$(printf '%s\n' $holders | grep -vx 'runtime-docker-api-proxy' || true)"
+  extra="$(printf '%s\n' "${holders[@]}" | grep -vx 'runtime-docker-api-proxy' || true)"
   [[ -z "${extra// }" ]] || die "docker.sock 越权持有:$extra"
   ok "docker.sock holder is only runtime-docker-api-proxy"
 

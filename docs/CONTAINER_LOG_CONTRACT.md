@@ -1,30 +1,29 @@
-# 未来日志事件扩展契约
+# 日志事件扩展契约
 
-> 状态：仅设计端口，当前版本不实现
-> 适用平台：未来实现仍需单独声明，不自动继承 Runtime 的 Debian 12 认证
+> 状态：Vector 与 Fluent Bit 实现已落地（互斥、默认关闭）
+> 平台：Debian 12（bookworm），与 Runtime 主体一致
 > 原则：固定最小事件与权限边界，不固定采集器、协议、profile 或存储产品
 
 ## 1. 当前事实
 
-当前 Runtime：
+当前 Runtime 的日志功能：
 
-- 没有日志采集 service；
-- 没有日志 Compose profile；
-- 没有任何 Webhook 日志 source；
-- 没有日志 source token；
-- 没有 offset、buffer 或索引目录；
-- 没有挂载 Docker 或宿主日志目录；
-- 不会扫描或发送任何容器日志。
+- 日志采集 service 为可选 Compose profile：`log-vector`（中等性能）或 `log-fluent-bit`（轻量），默认关闭且只能启用一个；
+- Webhook `container-log` source 仅在启用任一 log profile 时配置（模板：`local.example/general-webhook.with-log.yaml`）；
+- 日志 token 为 `LOG_WEBHOOK_TOKEN`，与 core token 独立；
+- Vector 的 offset/buffer 由 `local/vector/vector.yaml` 控制，Fluent Bit 由 `local/fluent-bit/fluent-bit.conf` 控制；
+- 只读取明确批准挂载进 `/var/log/runtime-inputs/` 的日志目录；
+- 只发送过滤后的 error/fatal/panic 级日志，且经脱敏处理；两种 adapter 均使用外部发布镜像，Runtime 不重新烘焙采集器。
 
-因此本文件不能作为“启用日志功能”的操作手册。它只定义未来实现进入 Runtime 前必须满足的接口和验收条件。
+其余采集器实现仍适用本文件的开放边界。
 
 ## 2. 开放实现边界
 
 未来事件生产者可以是：
 
 - 独立日志 agent；
-- App sidecar；
-- App 自身的结构化事件输出；
+- App sidecar（写入批准的主机输入目录）；
+- App 自身的结构化事件输出（由 App 自身系统处理，不进入 Runtime source）；
 - 读取明确批准文件的主机适配器；
 - 接收某种转发协议的网关；
 - 其它通过安全评审的实现。
@@ -40,7 +39,9 @@ Runtime 不预先决定：
 
 选择具体实现时必须新增 ADR，而不是直接把产品假设写回核心拓扑。
 
-若生产者由 Runtime 仓库负责部署，则必须容器化、由仓库内 Dockerfile 构建，并作为默认关闭的可选 service 进入现有 `docker-compose.yaml`。App 原生生产者和 App sidecar 仍归各自 App 仓库管理，不复制进 Runtime。
+若生产者由 Runtime 仓库负责部署，则必须进入现有 `docker-compose.yaml` 的默认关闭 profile；
+采集器本身直接使用经过验证的外部镜像，Runtime 只维护配置、权限和契约。App 原生
+生产者和 App sidecar 仍归各自 App 仓库管理，不复制进 Runtime。
 
 ## 3. 标准输出事件
 
@@ -80,7 +81,7 @@ Runtime 不预先决定：
 
 - App label；
 - 主机本地 allowlist；
-- App 自身主动发送到独立 source；
+- App 将批准的错误日志写入主机 `LOG_INPUT_DIR/<service>/`，由选定 adapter 发送到独立 source；Runtime 不接收 App 主动自定义事件。
 - 版本化的 Runtime 本地配置。
 
 建议 label 只表达业务意图，不绑定具体采集器：
@@ -120,11 +121,20 @@ labels:
 - 明确的数据保留、删除和审计策略；
 - 对畸形输入、高基数字段和超长行的负向测试。
 
-Webhook 不可用时不能静默丢弃，也不能无限占满主机磁盘。满盘策略必须在 ADR 中明确，例如丢弃优先级、最大保留时间和本地告警方式。
+Webhook 不可用时不能静默丢弃，也不能无限占满主机磁盘。当前 Vector/Fluent Bit
+都使用有上限的本地状态/缓冲和有限重试；满盘时按 adapter 配置丢弃新事件并保留
+核心服务可用。生产变更仍须记录最大保留时间和审计方式。
 
 ## 7. General Webhook 接口
 
-当前 General Webhook 配置只有 resource/status source。未来日志 source 的名称、鉴权、批量协议和队列限制必须在实现阶段一并版本化。
+当前 General Webhook 配置在 core profile 使用 resource/status 两个 source；启用任一
+日志 profile 时追加固定的 `container-log` source。日志 source 的鉴权、事件字段和队列
+限制与 adapter 一并版本化。
+
+当前两个 adapter 每个 HTTP 请求发送一个 JSON 事件对象。Vector 必须配合
+`batch.max_events: 1` 和 `framing.method: newline_delimited`；Fluent Bit 使用
+`Body_Key` / `Headers_Key` 从 Lua 标准化记录逐条发送。两者默认的 JSON 数组封装
+与当前 Webhook 的对象字段提取路径不兼容；后续批量 ingestion 需另行设计和验证。
 
 无论选择何种 adapter：
 
@@ -149,4 +159,5 @@ Webhook 不可用时不能静默丢弃，也不能无限占满主机磁盘。满
 9. 如何在 Debian 12 上完成构建、权限和真实故障测试；
 10. 哪些配置属于 Runtime 仓库，哪些属于主机 `local/`。
 
-只有 ADR、实现、测试和操作文档同时通过，才能在 Compose、`.env.example` 和 Webhook 配置中增加对应 service/source。此前本契约保持为开放扩展端口。
+本 release 的双 adapter ADR、实现、测试和操作文档已随仓库落地；新增其它采集器仍须
+单独 ADR，不能绕过本契约直接加入 Compose、`.env.example` 或 Webhook source。

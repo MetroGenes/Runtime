@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import posixpath
+import re
 import sys
 from typing import Any
 
@@ -19,6 +20,37 @@ EXPECTED_NETWORKS = {
 DOCKER_SOCKET = "/var/run/docker.sock"
 # Empty-dir bind for DockerRootDir fsprobe (IMPROVEMENT_PLAN P4 / §5 matrix).
 FSPROBE_DOCKER_DATA = "/var/lib/docker/.runtime-fsprobe"
+ADAPTER_LIMITS = {
+    "vector": {"cpus": 0.10, "mem_limit": 128 * 1024 * 1024, "pids_limit": 64},
+    "fluent-bit": {"cpus": 0.05, "mem_limit": 64 * 1024 * 1024, "pids_limit": 32},
+}
+ADAPTER_VOLUME_TARGETS = {
+    "vector": {
+        "/var/lib/vector": False,
+        "/var/log/runtime-inputs": True,
+        "/etc/vector/vector.yaml": True,
+    },
+    "fluent-bit": {
+        "/var/lib/fluent-bit": False,
+        "/var/log/runtime-inputs": True,
+        "/fluent-bit/etc/fluent-bit.conf": True,
+        "/fluent-bit/etc/normalize.lua": True,
+    },
+}
+
+
+def parse_memory(value: Any) -> int | None:
+    if isinstance(value, (int, float)):
+        return int(value)
+    match = re.fullmatch(
+        r"([0-9]+(?:[.][0-9]+)?)([kmgt]?)(?:i?b)?", str(value).strip().lower()
+    )
+    if not match:
+        return None
+    scale = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4}[
+        match.group(2)
+    ]
+    return int(float(match.group(1)) * scale)
 
 
 def normalize_path(value: str) -> str:
@@ -51,21 +83,31 @@ def validate(data: dict[str, Any]) -> list[str]:
     missing = sorted(REQUIRED_SERVICES - set(services))
     if missing:
         errors.append("missing services: " + ", ".join(missing))
-    # P6: vector is optional, enabled via COMPOSE_PROFILES
-    allowed = REQUIRED_SERVICES | {"vector"}
+    # Log adapters are optional, profile-gated services.  They are external
+    # images and must remain on the internal event plane only.
+    allowed = REQUIRED_SERVICES | {"vector", "fluent-bit"}
     unexpected = sorted(set(services) - allowed)
     if unexpected:
         errors.append("unexpected services: " + ", ".join(unexpected))
 
-    forbidden_shippers = [
-        name
-        for name in services
-        if "fluent" in name.lower() or name.endswith("-log")
-    ]
-    if forbidden_shippers:
-        errors.append("unsupported log shipper services: " + ", ".join(forbidden_shippers))
+    optional_networks = {
+        "vector": {"monitor-internal"},
+        "fluent-bit": {"monitor-internal"},
+    }
+    optional_profiles = {
+        "vector": "log-vector",
+        "fluent-bit": "log-fluent-bit",
+    }
 
     for name, service in services.items():
+        image = str(service.get("image") or "")
+        image_tail = image.rsplit("/", 1)[-1]
+        if not image:
+            errors.append(f"{name}: image is required")
+        if image.endswith(":latest") or (
+            image and "@" not in image and ":" not in image_tail
+        ):
+            errors.append(f"{name}: latest or implicit latest image is forbidden")
         if service.get("build") is not None:
             errors.append(f"{name}: build key forbidden in production compose (use docker-compose.build.yaml)")
         if service.get("ports"):
@@ -93,6 +135,37 @@ def validate(data: dict[str, Any]) -> list[str]:
                 f"{name}: networks={sorted(actual_networks)} "
                 f"want={sorted(EXPECTED_NETWORKS[name])}"
             )
+        if name in optional_networks:
+            if not image:
+                errors.append(f"{name}: external image is required")
+            if actual_networks != optional_networks[name]:
+                errors.append(
+                    f"{name}: networks={sorted(actual_networks)} "
+                    f"want={sorted(optional_networks[name])}"
+                )
+            profiles = service.get("profiles") or []
+            if profiles != [optional_profiles[name]]:
+                errors.append(
+                    f"{name}: profiles={profiles!r} want={[optional_profiles[name]]!r}"
+                )
+            limits = ADAPTER_LIMITS[name]
+            try:
+                cpus = float(service.get("cpus"))
+            except (TypeError, ValueError):
+                cpus = None
+            if cpus is None or cpus <= 0 or cpus > limits["cpus"]:
+                errors.append(f"{name}: cpus must be > 0 and <= {limits['cpus']}")
+            memory = parse_memory(service.get("mem_limit"))
+            if memory is None or memory <= 0 or memory > limits["mem_limit"]:
+                errors.append(f"{name}: mem_limit exceeds ADR maximum or is invalid")
+            try:
+                pids = int(service.get("pids_limit"))
+            except (TypeError, ValueError):
+                pids = None
+            if pids is None or pids <= 0 or pids > limits["pids_limit"]:
+                errors.append(
+                    f"{name}: pids_limit must be > 0 and <= {limits['pids_limit']}"
+                )
 
     socket_mounts: list[str] = []
     for name, service in services.items():
@@ -129,8 +202,41 @@ def validate(data: dict[str, Any]) -> list[str]:
                     errors.append(f"{name}: fsprobe docker-data mount only allowed on docker-status-monitor")
                 elif not read_only:
                     errors.append(f"{name}: fsprobe docker-data mount must be read_only")
-            if source == "/var/log" or source.startswith("/var/log/"):
-                errors.append(f"{name}: host log mount forbidden: {source_raw}")
+            if source == "/var/log":
+                errors.append(f"{name}: whole /var/log mount forbidden: {source_raw}")
+            elif source.startswith("/var/log/"):
+                # A host log directory is allowed only as the single, read-only
+                # input mount of an optional adapter.  Core services and the
+                # adapter state/config mounts must not expose host logs.
+                if name not in optional_networks or target != "/var/log/runtime-inputs":
+                    errors.append(f"{name}: host log mount forbidden: {source_raw}")
+                elif not read_only:
+                    errors.append(f"{name}: log input mount must be read_only")
+
+            if name in optional_networks:
+                allowed_targets = ADAPTER_VOLUME_TARGETS[name]
+                if target not in allowed_targets:
+                    errors.append(f"{name}: unexpected volume target: {target_raw}")
+                elif not source.startswith("/"):
+                    errors.append(f"{name}: volume source must be an absolute host path: {source_raw}")
+                elif read_only != allowed_targets[target]:
+                    access = "read_only" if allowed_targets[target] else "writable"
+                    errors.append(f"{name}: {target} mount must be {access}")
+
+    for name in ("vector", "fluent-bit"):
+        if name not in services:
+            continue
+        # At most one adapter should be rendered by doctor, but the policy also
+        # accepts a model containing both so profile-specific Compose checks can
+        # report the mutual-exclusion error in the host doctor rather than
+        # weakening the per-service security checks.
+        service = services[name]
+        if service.get("ports"):
+            errors.append(f"{name}: host ports defined")
+        targets = [normalize_path(volume_fields(v)[1]) for v in service.get("volumes") or []]
+        for target in ADAPTER_VOLUME_TARGETS[name]:
+            if targets.count(target) != 1:
+                errors.append(f"{name}: exactly one {target} mount required")
 
     if socket_mounts.count(PROXY) != 1:
         errors.append("docker-api-proxy must mount exactly one read-only docker.sock")

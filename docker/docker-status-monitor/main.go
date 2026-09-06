@@ -20,10 +20,12 @@ import (
 )
 
 const monitorLabelDefault = "io.metrogenes.runtime.monitor"
+const minimumDockerTokenLength = 32
 
 type config struct {
 	hostLabel       string
 	dockerAPI       string
+	dockerAPIToken  string
 	resourceURL     string
 	statusURL       string
 	resourceToken   string
@@ -108,6 +110,9 @@ func markHealthy() {
 
 func markEventsConnected() {
 	eventsConnected.Store(true)
+	// A healthy, idle Docker events stream produces no records.  Record the
+	// connection itself as a successful liveness sample so a quiet host does
+	// not remain unhealthy forever waiting for its first lifecycle event.
 	lastEventsOKUnix.Store(time.Now().Unix())
 }
 
@@ -180,6 +185,8 @@ func loadConfig() config {
 		"runtime-general-webhook":       {},
 		"runtime-docker-api-proxy":      {},
 		"runtime-docker-status-monitor": {},
+		"runtime-vector":                {},
+		"runtime-fluent-bit":            {},
 	}
 	for _, name := range strings.Split(getenv("MONITOR_EXCLUDE", ""), ",") {
 		name = strings.TrimSpace(name)
@@ -195,9 +202,14 @@ func loadConfig() config {
 		}
 		ncpu = n
 	}
+	dockerAPIToken := must("DOCKER_API_TOKEN")
+	if len(dockerAPIToken) < minimumDockerTokenLength {
+		log.Fatalf("DOCKER_API_TOKEN must be at least %d bytes", minimumDockerTokenLength)
+	}
 	cfg := config{
 		hostLabel:       must("HOST_LABEL"),
 		dockerAPI:       strings.TrimRight(getenv("DOCKER_API", "http://docker-api-proxy:2375"), "/"),
+		dockerAPIToken:  dockerAPIToken,
 		resourceURL:     must("RESOURCE_WEBHOOK_URL"),
 		statusURL:       must("STATUS_WEBHOOK_URL"),
 		resourceToken:   must("RESOURCE_WEBHOOK_TOKEN"),
@@ -403,13 +415,9 @@ func checkContainers(ctx context.Context, client *http.Client, cfg config, now t
 
 		var inspect struct {
 			State struct {
-				Status     string `json:"Status"`
-				OOMKilled  bool   `json:"OOMKilled"`
-				ExitCode   int    `json:"ExitCode"`
-				Error      string `json:"Error"`
-				StartedAt  string `json:"StartedAt"`
-				FinishedAt string `json:"FinishedAt"`
-				Health     *struct {
+				Status    string `json:"Status"`
+				OOMKilled bool   `json:"OOMKilled"`
+				Health    *struct {
 					Status string `json:"Status"`
 				} `json:"Health"`
 			} `json:"State"`
@@ -919,6 +927,7 @@ func dockerGET(ctx context.Context, client *http.Client, cfg config, path string
 	if err != nil {
 		return err
 	}
+	req.Header.Set("Authorization", "Bearer "+cfg.dockerAPIToken)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

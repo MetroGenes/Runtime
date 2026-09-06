@@ -202,11 +202,15 @@ func TestEventDeliveryFailureReconnectsFromFailedTimestamp(t *testing.T) {
 }
 
 func TestEventCursorAdvancesPastSameSecondEvents(t *testing.T) {
+	const dockerToken = "event-stream-docker-api-token"
 	events := []dockerEvent{
 		{Type: "container", Action: "noop", Time: 10, TimeNano: 10_000_000_001},
 		{Type: "container", Action: "noop", Time: 10, TimeNano: 10_000_000_002},
 	}
-	docker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	docker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer "+dockerToken {
+			t.Errorf("Authorization=%q, want event stream bearer token", got)
+		}
 		for _, event := range events {
 			if err := json.NewEncoder(w).Encode(event); err != nil {
 				t.Fatal(err)
@@ -214,7 +218,13 @@ func TestEventCursorAdvancesPastSameSecondEvents(t *testing.T) {
 		}
 	}))
 	defer docker.Close()
-	cfg := config{dockerAPI: docker.URL, stateDir: t.TempDir(), exclude: map[string]struct{}{}, monitorLabel: monitorLabelDefault}
+	cfg := config{
+		dockerAPI:      docker.URL,
+		dockerAPIToken: dockerToken,
+		stateDir:       t.TempDir(),
+		exclude:        map[string]struct{}{},
+		monitorLabel:   monitorLabelDefault,
+	}
 	since := int64(0)
 	readAny, err := consumeEventsOnce(context.Background(), docker.Client(), docker.Client(), cfg, &since)
 	if err == nil || !strings.Contains(err.Error(), "events EOF") || !readAny {

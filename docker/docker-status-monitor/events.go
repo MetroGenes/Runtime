@@ -86,6 +86,7 @@ func consumeEventsOnce(ctx context.Context, streamClient, postClient *http.Clien
 	if err != nil {
 		return false, err
 	}
+	req.Header.Set("Authorization", "Bearer "+cfg.dockerAPIToken)
 	resp, err := streamClient.Do(req)
 	if err != nil {
 		return false, err

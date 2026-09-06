@@ -33,6 +33,16 @@ runtime_load_dotenv .env
 : "${RUNTIME_UID:=10002}"
 : "${RUNTIME_GID:=10002}"
 
+# Exactly one optional log profile may be selected.  Keeping this decision in
+# bootstrap means a fresh host gets the matching Webhook source and adapter
+# config without a second hand-edited Compose file.
+log_profile=""
+case "${COMPOSE_PROFILES:-}" in
+  "") log_profile="" ;;
+  log-vector|log-fluent-bit) log_profile="${COMPOSE_PROFILES}" ;;
+  *) runtime_die "COMPOSE_PROFILES must be empty, log-vector, or log-fluent-bit (got ${COMPOSE_PROFILES})" ;;
+esac
+
 for id in WEBHOOK_UID WEBHOOK_GID RUNTIME_UID RUNTIME_GID; do
   if [[ ! "${!id}" =~ ^[0-9]+$ ]] || [[ "${!id}" == "0" ]]; then
     runtime_die "$id must be a non-zero integer"
@@ -47,6 +57,16 @@ runtime_reject_symlink_components "$RUNTIME_DATA_ROOT" "RUNTIME_DATA_ROOT"
 
 WEBHOOK_DATA_DIR="$(runtime_assert_data_path "$RUNTIME_DATA_ROOT" "$WEBHOOK_DATA_DIR" "WEBHOOK_DATA_DIR")"
 STATUS_DATA_DIR="$(runtime_assert_data_path "$RUNTIME_DATA_ROOT" "$STATUS_DATA_DIR" "STATUS_DATA_DIR")"
+
+# Optional paths default below the protected Runtime root.  They are still
+# normalized and checked even when the profile is disabled so an accidental
+# path typo cannot become a future data escape when the profile is enabled.
+: "${LOG_INPUT_DIR:=${RUNTIME_DATA_ROOT}/log-inputs}"
+: "${VECTOR_DATA_DIR:=${RUNTIME_DATA_ROOT}/vector}"
+: "${FLUENT_BIT_DATA_DIR:=${RUNTIME_DATA_ROOT}/fluent-bit}"
+LOG_INPUT_DIR="$(runtime_assert_data_path "$RUNTIME_DATA_ROOT" "$LOG_INPUT_DIR" "LOG_INPUT_DIR")"
+VECTOR_DATA_DIR="$(runtime_assert_data_path "$RUNTIME_DATA_ROOT" "$VECTOR_DATA_DIR" "VECTOR_DATA_DIR")"
+FLUENT_BIT_DATA_DIR="$(runtime_assert_data_path "$RUNTIME_DATA_ROOT" "$FLUENT_BIT_DATA_DIR" "FLUENT_BIT_DATA_DIR")"
 
 ensure_internal_network() {
   local network_name=$1
@@ -119,10 +139,31 @@ fi
 ensure_dir "$WEBHOOK_DATA_DIR" "$WEBHOOK_UID" "$WEBHOOK_GID" 0700
 ensure_dir "$STATUS_DATA_DIR" "$RUNTIME_UID" "$RUNTIME_GID" 0700
 
-# Vector data directory (Phase 6 - optional)
-if [[ -n "${VECTOR_DATA_DIR:-}" ]]; then
-  ensure_dir "$VECTOR_DATA_DIR" "$RUNTIME_UID" "$RUNTIME_GID" 0700
-fi
+# Adapter state and approved input directory.  The input directory is owned by
+# root with the Runtime group so the non-root adapter can read it while App
+# operators can grant write access to individual service subdirectories.
+ensure_log_input_dir() {
+  local path=$1
+  runtime_assert_data_path "$RUNTIME_DATA_ROOT" "$path" "LOG_INPUT_DIR" >/dev/null
+  if [[ -e "$path" && ! -d "$path" ]]; then
+    runtime_die "path exists and is not a directory: $path"
+  fi
+  if [[ -L "$path" ]]; then
+    runtime_die "refusing to use symlink log input directory: $path"
+  fi
+  if [[ ! -d "$path" ]]; then
+    install -d -o root -g "$RUNTIME_GID" -m 0750 "$path"
+    echo "created: $path (uid=0 gid=$RUNTIME_GID mode=0750)"
+  else
+    chown root:"$RUNTIME_GID" "$path"
+    chmod 0750 "$path"
+    echo "ok: $path (uid=0 gid=$RUNTIME_GID mode=0750)"
+  fi
+}
+
+ensure_log_input_dir "$LOG_INPUT_DIR"
+ensure_dir "$VECTOR_DATA_DIR" "$RUNTIME_UID" "$RUNTIME_GID" 0700
+ensure_dir "$FLUENT_BIT_DATA_DIR" "$RUNTIME_UID" "$RUNTIME_GID" 0700
 
 # Empty marker dir for DockerRootDir fsprobe (zero content exposure).
 fsprobe_dir="/var/lib/docker/.runtime-fsprobe"
@@ -133,10 +174,57 @@ else
   echo "ok: $fsprobe_dir"
 fi
 
+if [[ -L local ]]; then
+  runtime_die "local configuration path must not be a symlink"
+fi
+if [[ -e local && ! -d local ]]; then
+  runtime_die "local configuration path exists and is not a directory"
+fi
+mkdir -p local
+if [[ -L local/general-webhook.yaml ]]; then
+  runtime_die "local configuration path must not be a symlink"
+fi
+
+template="local.example/general-webhook.yaml"
+if [[ -n "$log_profile" ]]; then
+  template="local.example/general-webhook.with-log.yaml"
+fi
 if [[ ! -f local/general-webhook.yaml ]]; then
-  mkdir -p local
-  cp config/general-webhook.yaml.example local/general-webhook.yaml
-  echo "created: local/general-webhook.yaml from example"
+  cp "$template" local/general-webhook.yaml
+  echo "created: local/general-webhook.yaml from $template"
+elif [[ "$log_profile" == "" ]] && cmp -s local/general-webhook.yaml local.example/general-webhook.with-log.yaml; then
+  cp local.example/general-webhook.yaml local/general-webhook.yaml
+  echo "switched local/general-webhook.yaml to core-only template"
+elif [[ -n "$log_profile" ]] && cmp -s local/general-webhook.yaml local.example/general-webhook.yaml; then
+  cp "$template" local/general-webhook.yaml
+  echo "switched local/general-webhook.yaml to log-enabled template"
+fi
+
+# Seed only missing adapter files; existing host-local configuration is never
+# overwritten by a repository update.  Doctor checks that the selected profile
+# and the local source/config remain consistent.
+if [[ "$log_profile" == "log-vector" ]]; then
+  if [[ -L local/vector ]]; then runtime_die "local/vector must not be a symlink"; fi
+  mkdir -p local/vector
+  if [[ -L local/vector/vector.yaml ]]; then
+    runtime_die "local/vector/vector.yaml is a symlink"
+  fi
+  if [[ ! -e local/vector/vector.yaml ]]; then
+    cp local.example/vector.yaml local/vector/vector.yaml
+    echo "created: local/vector/vector.yaml"
+  fi
+elif [[ "$log_profile" == "log-fluent-bit" ]]; then
+  if [[ -L local/fluent-bit ]]; then runtime_die "local/fluent-bit must not be a symlink"; fi
+  mkdir -p local/fluent-bit
+  for file in fluent-bit.conf normalize.lua; do
+    [[ ! -L "local/fluent-bit/$file" ]] || runtime_die "local/fluent-bit/$file is a symlink"
+    if [[ -e "local/fluent-bit/$file" ]]; then
+      [[ -f "local/fluent-bit/$file" ]] || runtime_die "local/fluent-bit/$file must be a regular file"
+    else
+      cp "local.example/fluent-bit/$file" "local/fluent-bit/$file"
+      echo "created: local/fluent-bit/$file"
+    fi
+  done
 fi
 
 write_docker_gid
