@@ -54,7 +54,9 @@ if [[ "$age" -lt 0 || "$age" -gt "$STAMP_MAX_AGE_SEC" ]]; then
   runtime_die ".doctor.stamp age ${age}s exceeds ${STAMP_MAX_AGE_SEC}s — re-run doctor"
 fi
 
-current="$(docker compose config --format json | sha256sum | awk '{print $1}')"
+# Match Doctor's command-substitution normalization of trailing newlines.
+compose_json="$(docker compose config --format json)"
+current="$(printf '%s' "$compose_json" | sha256sum | awk '{print $1}')"
 if [[ "$current" != "$hash_line" ]]; then
   runtime_die "compose fingerprint mismatch (stamp=${hash_line:0:12}… current=${current:0:12}…) — re-run doctor"
 fi

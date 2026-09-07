@@ -23,7 +23,7 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
-WEBHOOK = "ghcr.io/metrogenes/general_webhook@sha256:49136f15d8f354afa3fd324658fb115ac22185b3e89a8d70c010c438d87de06c"
+WEBHOOK = "ghcr.io/metrogenes/general_webhook@sha256:46c63624501c190760ed82f04b1f2a84e2e6bd014467106b45101e587d40db17"
 VECTOR = "timberio/vector@sha256:ca248fb6b6839d8a02b487a3abe3f612c8f97fe164b7a7ccbf8f795eda0d935d"
 FLUENT = "fluent/fluent-bit@sha256:d6dec000c4929a439562525728c708f6e99800d7ddc82efd6aa4f45f3a20b562"
 PROXY = os.environ.get("PROXY_IMAGE", "local/runtime-docker-api-proxy:audit-1.0.0")

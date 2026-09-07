@@ -61,7 +61,7 @@ jobs:
       VECTOR_DATA_DIR: /tmp/runtime-ci/vector
       FLUENT_BIT_DATA_DIR: /tmp/runtime-ci/fluent-bit
       LOG_INPUT_DIR: /tmp/runtime-ci/log-inputs
-      WEBHOOK_IMAGE: ghcr.io/metrogenes/general_webhook@sha256:49136f15d8f354afa3fd324658fb115ac22185b3e89a8d70c010c438d87de06c
+      WEBHOOK_IMAGE: ghcr.io/metrogenes/general_webhook@sha256:46c63624501c190760ed82f04b1f2a84e2e6bd014467106b45101e587d40db17
       DOCKER_API_PROXY_IMAGE: local/runtime-docker-api-proxy:ci
       STATUS_MONITOR_IMAGE: local/runtime-docker-status-monitor:ci
       VECTOR_IMAGE: timberio/vector@sha256:ca248fb6b6839d8a02b487a3abe3f612c8f97fe164b7a7ccbf8f795eda0d935d
@@ -118,7 +118,7 @@ jobs:
               -v "$PWD/local.example/$config:/cfg/webhooks.yaml:ro" \
               -e ADMIN_TOKEN -e RESOURCE_WEBHOOK_TOKEN -e STATUS_WEBHOOK_TOKEN \
               -e LOG_WEBHOOK_TOKEN -e TG_BOT_TOKEN -e TG_CHAT_ID -e TG_TOPIC_ID -e HOST_LABEL \
-              ghcr.io/metrogenes/general_webhook@sha256:49136f15d8f354afa3fd324658fb115ac22185b3e89a8d70c010c438d87de06c \
+              ghcr.io/metrogenes/general_webhook@sha256:46c63624501c190760ed82f04b1f2a84e2e6bd014467106b45101e587d40db17 \
               -check-config -config /cfg/webhooks.yaml
           done
 

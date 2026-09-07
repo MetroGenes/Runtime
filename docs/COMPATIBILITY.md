@@ -16,14 +16,14 @@ Runtime 直接使用上游 GHCR 发布镜像；仓库不包含或更新外部代
 
 | 项目 | 值 |
 |------|----|
-| 镜像 | `ghcr.io/metrogenes/general_webhook` |
-| 镜像 digest（当前 pin）| `sha256:49136f15d8f354afa3fd324658fb115ac22185b3e89a8d70c010c438d87de06c` |
+| 镜像 | `ghcr.io/metrogenes/general_webhook:1.0.0` |
+| 镜像 digest（当前 pin）| `sha256:46c63624501c190760ed82f04b1f2a84e2e6bd014467106b45101e587d40db17` |
 | 对应代码 commit | 上游发布 manifest（不含 Runtime 本地代码） |
 | 支持的 sources | `container-resource`, `container-status` (core)；任一日志 profile 启用时增加 `container-log` |
 
 `.env` 应使用以下已核验 manifest digest：
 ```
-WEBHOOK_IMAGE=ghcr.io/metrogenes/general_webhook@sha256:49136f15d8f354afa3fd324658fb115ac22185b3e89a8d70c010c438d87de06c
+WEBHOOK_IMAGE=ghcr.io/metrogenes/general_webhook@sha256:46c63624501c190760ed82f04b1f2a84e2e6bd014467106b45101e587d40db17
 ```
 
 ### Docker API Proxy
