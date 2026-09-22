@@ -210,6 +210,13 @@ class Canary:
         options = ["--network", self.events, "--user", "10002:10002",
                    "-e", "LOG_WEBHOOK_TOKEN=" + ENV["LOG_WEBHOOK_TOKEN"],
                    "-v", f"{inputs}:/var/log/runtime-inputs:ro"]
+        # Exercise literal Compose settings too: VECTOR_CONFIG_DIR plus --config
+        # once made the real deployment load its config twice, while this canary
+        # passed. Secret references still use the isolated fixture values above.
+        service = yaml.safe_load((ROOT / "docker-compose.yaml").read_text())["services"][adapter]
+        for key, value in service.get("environment", {}).items():
+            if "${" not in str(value):
+                options += ["-e", f"{key}={value}"]
         if adapter == "vector":
             options += ["--memory", "128m", "--memory-swap", "128m", "--cpus", "0.10",
                         "-v", f"{self.state_dir(adapter)}:/var/lib/vector",

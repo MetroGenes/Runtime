@@ -66,7 +66,7 @@ Runtime 是单机 Docker 运行基层，发布物是 Git 仓库与经过核验�
 
 启用日志采集：`.env` 设置一个 profile + `LOG_WEBHOOK_TOKEN`，将需要上报的 App 日志放入
 `LOG_INPUT_DIR/<service>/`，然后执行 `sudo ./bin/runtime-install.sh`（或 bootstrap → doctor →
-deploy）。切换 adapter 前先清空旧 profile，再执行 bootstrap/doctor；两个采集器不会并行运行。
+deploy）。切换 adapter 前排空旧缓冲，再设置新的 profile 并重新安装；部署脚本先停止并移除旧采集器容器，保留其数据目录，再启动新采集器。
 
 ## 7. 变更交付原则
 

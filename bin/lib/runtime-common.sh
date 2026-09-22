@@ -170,6 +170,32 @@ runtime_require_root() {
   fi
 }
 
+# Bind-mounted file contents are not part of Compose's service hash. Export
+# content fingerprints so an accepted config change recreates its consumer.
+# These values are derived, never accepted as host .env settings.
+runtime_export_config_hashes() {
+  local root=$1 file
+  local -a files=("$root/local/general-webhook.yaml")
+  case "${COMPOSE_PROFILES:-}" in
+    "") ;;
+    log-vector) files+=("$root/local/vector/vector.yaml") ;;
+    log-fluent-bit) files+=("$root/local/fluent-bit/fluent-bit.conf" "$root/local/fluent-bit/normalize.lua") ;;
+    *) runtime_die "unsupported COMPOSE_PROFILES for config fingerprints" ;;
+  esac
+  for file in "${files[@]}"; do
+    [[ -f "$file" && ! -L "$file" ]] || runtime_die "config must be a regular file, not a symlink: $file"
+  done
+  RUNTIME_WEBHOOK_CONFIG_SHA256="$(sha256sum -- "${files[0]}" | awk '{print $1}')"
+  RUNTIME_VECTOR_CONFIG_SHA256=""
+  RUNTIME_FLUENT_BIT_CONFIG_SHA256=""
+  if [[ "${COMPOSE_PROFILES:-}" == "log-vector" ]]; then
+    RUNTIME_VECTOR_CONFIG_SHA256="$(sha256sum -- "${files[1]}" | awk '{print $1}')"
+  elif [[ "${COMPOSE_PROFILES:-}" == "log-fluent-bit" ]]; then
+    RUNTIME_FLUENT_BIT_CONFIG_SHA256="$(sha256sum -- "${files[1]}" "${files[2]}" | sha256sum | awk '{print $1}')"
+  fi
+  export RUNTIME_WEBHOOK_CONFIG_SHA256 RUNTIME_VECTOR_CONFIG_SHA256 RUNTIME_FLUENT_BIT_CONFIG_SHA256
+}
+
 runtime_abspath() {
   local path=$1
 

@@ -580,6 +580,11 @@ check_compose_json_policy() {
   fi
 }
 
+if [[ "$fail" -ne 0 ]]; then
+  echo "doctor failed" >&2
+  exit 1
+fi
+runtime_export_config_hashes "$ROOT"
 compose_json=""
 if ! compose_json="$(docker compose config --format json 2>/dev/null)"; then
   die "docker compose config failed — fix .env / compose first"

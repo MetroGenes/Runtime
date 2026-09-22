@@ -37,6 +37,11 @@ fi
 
 runtime_load_dotenv .env
 
+wait_timeout="${RUNTIME_WAIT_TIMEOUT:-120}"
+if [[ ! "$wait_timeout" =~ ^[0-9]+$ ]] || [[ "$wait_timeout" -lt 1 ]]; then
+  runtime_die "RUNTIME_WAIT_TIMEOUT must be a positive integer (got ${wait_timeout})"
+fi
+
 echo "==> doctor"
 bash "${ROOT}/bin/runtime-doctor.sh"
 
@@ -54,12 +59,17 @@ if [[ "$age" -lt 0 || "$age" -gt "$STAMP_MAX_AGE_SEC" ]]; then
   runtime_die ".doctor.stamp age ${age}s exceeds ${STAMP_MAX_AGE_SEC}s — re-run doctor"
 fi
 
-# Match Doctor's command-substitution normalization of trailing newlines.
-compose_json="$(docker compose config --format json)"
-current="$(printf '%s' "$compose_json" | sha256sum | awk '{print $1}')"
-if [[ "$current" != "$hash_line" ]]; then
-  runtime_die "compose fingerprint mismatch (stamp=${hash_line:0:12}… current=${current:0:12}…) — re-run doctor"
-fi
+check_compose_fingerprint() {
+  # Include local config contents and match Doctor's trailing-newline handling.
+  runtime_export_config_hashes "$ROOT"
+  local compose_json current
+  compose_json="$(docker compose config --format json)"
+  current="$(printf '%s' "$compose_json" | sha256sum | awk '{print $1}')"
+  if [[ "$current" != "$hash_line" ]]; then
+    runtime_die "compose fingerprint mismatch (stamp=${hash_line:0:12}… current=${current:0:12}…) — re-run doctor"
+  fi
+}
+check_compose_fingerprint
 echo "ok: .doctor.stamp fresh and matches compose config"
 
 echo "==> pull external images"
@@ -88,11 +98,24 @@ else
   echo "no external images selected for pull (all images are local or profile-disabled)"
 fi
 
+# A registry pull may take minutes. Reject config edits made during the pull.
+check_compose_fingerprint
+
+# Compose does not regard disabled-profile services as orphans. Remove only
+# inactive Runtime adapters, after all checks/pulls and before starting a new
+# one; otherwise switching profiles leaves both tailers running. Bind-mounted
+# checkpoints and buffers remain on the host.
+inactive_adapters=()
+case "${COMPOSE_PROFILES:-}" in
+  "") inactive_adapters=(vector fluent-bit) ;;
+  log-vector) inactive_adapters=(fluent-bit) ;;
+  log-fluent-bit) inactive_adapters=(vector) ;;
+  *) runtime_die "unsupported COMPOSE_PROFILES for adapter cleanup" ;;
+esac
+echo "==> remove inactive log adapters"
+docker compose --profile log-vector --profile log-fluent-bit rm --stop --force "${inactive_adapters[@]}"
+
 echo "==> up -d"
-wait_timeout="${RUNTIME_WAIT_TIMEOUT:-120}"
-if [[ ! "$wait_timeout" =~ ^[0-9]+$ ]] || [[ "$wait_timeout" -lt 1 ]]; then
-  runtime_die "RUNTIME_WAIT_TIMEOUT must be a positive integer (got ${wait_timeout})"
-fi
 docker compose up -d --remove-orphans --wait --wait-timeout "$wait_timeout"
 
 echo "deploy complete"

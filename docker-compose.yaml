@@ -30,6 +30,8 @@ services:
     image: ${WEBHOOK_IMAGE:?set WEBHOOK_IMAGE in .env}
     container_name: runtime-general-webhook
     hostname: general-webhook
+    labels:
+      io.metrogenes.runtime.config-sha256: ${RUNTIME_WEBHOOK_CONFIG_SHA256:-untracked}
     user: "${WEBHOOK_UID:-10001}:${WEBHOOK_GID:-10001}"
     restart: unless-stopped
     init: true
@@ -251,6 +253,8 @@ services:
     image: ${VECTOR_IMAGE:-timberio/vector:0.46.1-alpine}
     container_name: runtime-vector
     hostname: vector
+    labels:
+      io.metrogenes.runtime.config-sha256: ${RUNTIME_VECTOR_CONFIG_SHA256:-untracked}
     user: "${RUNTIME_UID:-10002}:${RUNTIME_GID:-10002}"
     restart: unless-stopped
     init: true
@@ -268,7 +272,6 @@ services:
       HOST_LABEL: ${HOST_LABEL:?set HOST_LABEL in .env}
       LOG_WEBHOOK_URL: http://general-webhook:8080/webhook/container-log
       LOG_WEBHOOK_TOKEN: ${LOG_WEBHOOK_TOKEN:-}
-      VECTOR_CONFIG_DIR: /etc/vector
     volumes:
       - type: bind
         source: ${VECTOR_DATA_DIR:-/data/runtime/vector}
@@ -312,6 +315,8 @@ services:
     image: ${FLUENT_BIT_IMAGE:-fluent/fluent-bit:3.2.10}
     container_name: runtime-fluent-bit
     hostname: fluent-bit
+    labels:
+      io.metrogenes.runtime.config-sha256: ${RUNTIME_FLUENT_BIT_CONFIG_SHA256:-untracked}
     user: "${RUNTIME_UID:-10002}:${RUNTIME_GID:-10002}"
     restart: unless-stopped
     init: true
