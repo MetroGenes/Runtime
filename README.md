@@ -1,5 +1,8 @@
 # Runtime
 
+新主机部署请按 [完整部署指南](docs/DEPLOYMENT.md) 操作；包含主机依赖、GHCR 登录、
+配置生成、两种日志采集器、验收、备份与回滚。
+
 Runtime 是 Debian 12 单机 Docker 的基础层：它通过受限 Docker observe API
 监管宿主机和明确 opt-in 的业务容器 CPU/MEM/生命周期，并把资源/状态以及
 选定的错误日志交给外部 General Webhook，再由 Webhook 持久入队并投递到指定
@@ -26,11 +29,14 @@ Telegram 话题。Runtime 不把业务 App、Telegram 逻辑或日志产品烘�
 安装脚本配置 Runtime 的网络和数据目录，不安装这些主机依赖。
 
 ```sh
-git clone git@github.com:MetroGenes/Runtime.git /opt/runtime
+sudo -i
+git clone https://github.com/MetroGenes/Runtime.git /opt/runtime
 cd /opt/runtime
-cp .env.example .env && chmod 600 .env
+docker login ghcr.io --username YOUR_GITHUB_USERNAME
+install -m 600 .env.example .env
 # 编辑 .env：HOST_LABEL、TG_*、ADMIN_TOKEN、DOCKER_API_TOKEN、RESOURCE/STATUS tokens、数据路径
-sudo ./bin/runtime-install.sh
+./bin/runtime-install.sh
+./bin/runtime-doctor.sh --live --report
 ```
 
 `runtime-install.sh` 不会生成或覆盖 Secret：第一次运行只创建安全的 `.env`
@@ -38,12 +44,14 @@ sudo ./bin/runtime-install.sh
 → 拉取外部镜像 → `compose up --wait`。已有配置的主机也可继续分别运行
 `runtime-bootstrap.sh`、`runtime-doctor.sh` 和 `runtime-deploy.sh`。
 
-如果 GHCR 是私有仓库，先在目标机执行 `docker login ghcr.io`。生产环境必须把
+Runtime GHCR 镜像需要 package 读取权限，登录与安装应使用同一账号（上例统一为 root）。生产环境必须把
 所有启用镜像固定为已验证的 `@sha256` digest；仅本地开发可设置
 `RUNTIME_ALLOW_UNPINNED_IMAGES=1`。`.env.example` 已固定 Runtime `1.0.0` 的两个
 多架构 manifest digest；版本与验证记录见 [docs/RELEASE_1.0.0.md](docs/RELEASE_1.0.0.md)。
 
 ## 日常更新
+
+以下命令在部署时使用的 root shell、`/opt/runtime` 目录内执行。
 
 更新前先让主机 `.env` 的键集合与当前 `.env.example` 对齐；严格 dotenv
 解析器会拒绝已废弃或未知的键，但不会自行改写主机配置。
@@ -123,6 +131,8 @@ App 自己负责把需要上报的错误日志写入该目录；普通 stdout �
 
 | 文档 | 说明 |
 |------|------|
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 新主机部署、验收、备份与回滚 |
+| [docs/DEPLOYMENT_TEST_2026-09-09.md](docs/DEPLOYMENT_TEST_2026-09-09.md) | `/opt` 安装演练、发现的问题与验证范围 |
 | [NETWORK_TOPOLOGY.md](NETWORK_TOPOLOGY.md) | 网络边界与权限矩阵 |
 | [RUNTIME_PLAN.md](RUNTIME_PLAN.md) | 仓库边界与设计决策 |
 | [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | 组件版本兼容性表 |

@@ -1,1 +1,0 @@
-/home/Doge/.agents/skills/grill-me/SKILL.md

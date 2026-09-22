@@ -1,5 +1,7 @@
 # 发布验收
 
+新主机首次部署和日常运维步骤见 [DEPLOYMENT.md](DEPLOYMENT.md)，本机完整安装演练记录见 [DEPLOYMENT_TEST_2026-09-09.md](DEPLOYMENT_TEST_2026-09-09.md)。
+
 本文是 Debian 12 主机完成静态检查后的手动验收入口。测试使用专用服务、专用日志目录和测试 token，不把测试数据写入生产告警队列。
 
 ## 自动隔离 canary
