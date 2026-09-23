@@ -80,7 +80,7 @@ cd /opt/runtime
 git rev-parse HEAD
 ```
 
-私有 Git 仓库需要相应读取凭据；也可使用已经配置好 **root 账号** SSH key 的 `git@github.com:MetroGenes/Runtime.git`。应部署包含本指南与部署修复的 revision，并记录实际提交。不要直接退回旧 `1.0.0` Git tag：镜像版本与后续 Compose/脚本修复是两层发布物。
+私有 Git 仓库需要相应读取凭据；也可使用已经配置好 **root 账号** SSH key 的 `git@github.com:MetroGenes/Runtime.git`。应部署包含本指南与部署修复的 revision，并记录实际提交。不要直接退回旧 `1.0.1` Git tag：镜像与部署脚本随 1.0.1 一并发布；回滚按 §9 恢复已审核的 revision 与 digest。
 
 ### 登录 GHCR
 

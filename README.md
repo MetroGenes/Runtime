@@ -46,8 +46,8 @@ install -m 600 .env.example .env
 
 Runtime GHCR 镜像需要 package 读取权限，登录与安装应使用同一账号（上例统一为 root）。生产环境必须把
 所有启用镜像固定为已验证的 `@sha256` digest；仅本地开发可设置
-`RUNTIME_ALLOW_UNPINNED_IMAGES=1`。`.env.example` 已固定 Runtime `1.0.0` 的两个
-多架构 manifest digest；版本与验证记录见 [docs/RELEASE_1.0.0.md](docs/RELEASE_1.0.0.md)。
+`RUNTIME_ALLOW_UNPINNED_IMAGES=1`。`.env.example` 已固定 Runtime `1.0.1` 的两个
+多架构 manifest digest；版本与验证记录见 [docs/RELEASE_1.0.1.md](docs/RELEASE_1.0.1.md)。
 
 ## 日常更新
 

@@ -25,7 +25,7 @@ opt-in、字段投影、空闲事件流和 destroy 通知，以及两种 adapter
 私有 GHCR 镜像也可通过仓库现有的只读 package 权限验证：
 
 ```bash
-gh workflow run verify-release.yml -f version=1.0.0
+gh workflow run verify-release.yml -f version=1.0.1
 ```
 
 该工作流按版本标签从 GHCR 解析 manifest，核验 amd64/arm64、OCI version 与 Git tag
