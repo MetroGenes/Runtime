@@ -25,7 +25,23 @@ General Webhook 未变化，仍为 `ghcr.io/metrogenes/general_webhook:1.0.0`。
   处理；清除 `NETWORK_TOPOLOGY.md` 中的真实 Telegram chat/topic ID。
 - 删除未跟踪的 `bin/test_telegram.py` 辅助脚本（README/DEPLOYMENT 的手工 `wget`
   验收步骤保留）。
-- 测试修复：让 deploy gate fixture 显式 pin adapter 镜像，使其不受 runner 环境变量影响。
+## 计划外发现与处置（CI 测试脆弱性）
+
+推送 1.0.1 后 CI `runtime-policy` 失败：
+`test_removes_only_inactive_adapters_before_up` 在 CI 环境报
+`'compose pull general-webhook' is not in list`。本地与审查环境都没有设置
+`VECTOR_IMAGE` / `FLUENT_BIT_IMAGE`，而 CI 在 job 级设置了它们，于是启用的 adapter
+也被拉取，实际命令为 `compose pull general-webhook vector`，精确字符串断言失效。这是
+`8f91008` 引入、从未进入 CI 的测试脆弱性。
+
+处置：
+
+1. 新增提交 `test: isolate deploy gate fixture from runner image overrides`，把 fixture
+   的 adapter 镜像显式置空，使该测试不再依赖 runner 环境变量；已用 CI 同款环境变量本地
+   复现并验证修复。
+2. 首次 `1.0.1` 标签指向 CI 失败的 `dc1f6bc`，且 `build-and-push` 被跳过、未发布任何
+   镜像；因此删除并重建远端 `1.0.1` 到修复后的 `0bd11d0` 再推送。重跑后标签 CI
+   （[run](https://github.com/MetroGenes/Runtime/actions/runs/35802857162)）与后续 main CI 全绿。
 
 ## 验证范围
 
