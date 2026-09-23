@@ -9,8 +9,8 @@ Runtime 是 Debian 12 单机 Docker 的基础层：它通过受限 Docker observ
 Telegram 话题。Runtime 不把业务 App、Telegram 逻辑或日志产品烘焙进自己的
 镜像。
 
-发布物是本 Git 仓库。新机只需准备 `.env`，运行一次
-`sudo ./bin/runtime-install.sh`；Runtime 自有镜像和可选日志 adapter 都按
+发布物是本 Git 仓库。新机只需准备 `.env`，在 root shell 中运行一次
+`./bin/runtime-install.sh`；Runtime 自有镜像和可选日志 adapter 都按
 配置从外部 registry 拉取（`local/*` 仅用于明确的本地开发构建）。
 
 ## 服务
@@ -67,8 +67,9 @@ git pull --ff-only
 
 ```sh
 # .env 设置（只能选择一个）
-COMPOSE_PROFILES=log-vector       # 中等性能 Vector
-# COMPOSE_PROFILES=log-fluent-bit # 轻量 Fluent Bit
+# log-vector：中等性能 Vector；log-fluent-bit：轻量 Fluent Bit
+COMPOSE_PROFILES=log-vector
+# COMPOSE_PROFILES=log-fluent-bit
 LOG_INPUT_DIR=/data/runtime/log-inputs
 VECTOR_DATA_DIR=/data/runtime/vector
 LOG_WEBHOOK_TOKEN=<独立 token，至少 16 字节>
@@ -97,8 +98,8 @@ adapter 都过滤 error/fatal/panic、截断并脱敏后发送 `runtime.log.v1`�
 ```sh
 rsync -av --exclude '*.db' local/ newhost:/opt/runtime/local/
 rsync -av .env newhost:/opt/runtime/.env
-# 新机上：
-sudo ./bin/runtime-bootstrap.sh
+# 新机上（root shell）：
+./bin/runtime-bootstrap.sh
 ./bin/runtime-doctor.sh
 ./bin/runtime-deploy.sh
 ```

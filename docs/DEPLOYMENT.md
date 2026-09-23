@@ -72,9 +72,7 @@ Debian 13 的 `RUNTIME_ALLOW_UNCERTIFIED_OS=1` 是显式豁免，不代表通过
 
 ## 3. 获取部署文件并登录镜像仓库
 
-本次跨主机测试可直接使用方式 B 的部署包，其中已包含当前工作区修复。方式 A 需要先确认这些修复已提交并推送到远端；Git clone 不会带上开发机尚未提交的改动。
-
-### 方式 A：从 Git 获取
+在 root Bash 中从 Git 获取部署文件：
 
 ```bash
 git clone https://github.com/MetroGenes/Runtime.git /opt/runtime
@@ -83,21 +81,6 @@ git rev-parse HEAD
 ```
 
 私有 Git 仓库需要相应读取凭据；也可使用已经配置好 **root 账号** SSH key 的 `git@github.com:MetroGenes/Runtime.git`。应部署包含本指南与部署修复的 revision，并记录实际提交。不要直接退回旧 `1.0.0` Git tag：镜像版本与后续 Compose/脚本修复是两层发布物。
-
-### 方式 B：复制本次交付的部署包
-
-把 `runtime-deployment-2026-09-09.tar.gz` 和对应 `.sha256` 文件复制到目标机 `/tmp`。在 root Bash 中：
-
-```bash
-cd /tmp
-sha256sum -c runtime-deployment-2026-09-09.tar.gz.sha256
-test ! -e /opt/runtime
-tar -xzf runtime-deployment-2026-09-09.tar.gz -C /opt
-cd /opt/runtime
-cat DEPLOYMENT_MANIFEST.json
-```
-
-部署包包含工作区的部署修复、示例和测试，不含 `.git`、`.env`、`local/`、凭据或运行数据。包中的 manifest 记录基准提交与各文件校验和；采用此方式时 Doctor 的 Git revision 显示 `unknown`，发布记录应保存 manifest 和压缩包校验和。后续更新继续使用审核后的包，不能在这个无 `.git` 的目录运行 `git pull`。
 
 ### 登录 GHCR
 
@@ -298,11 +281,7 @@ RUNTIME_ALLOW_UNPINNED_IMAGES=1
 cd /opt/runtime
 runtime_backup_dir="/opt/runtime-backups/$(date -u +%Y%m%dT%H%M%SZ)"
 install -d -m 0700 "$runtime_backup_dir"
-if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  git rev-parse HEAD > "$runtime_backup_dir/revision.txt"
-else
-  cp DEPLOYMENT_MANIFEST.json "$runtime_backup_dir/"
-fi
+git rev-parse HEAD > "$runtime_backup_dir/revision.txt"
 ./bin/runtime-doctor.sh --report > "$runtime_backup_dir/doctor.txt"
 docker compose --profile log-vector --profile log-fluent-bit stop
 tar -C /opt/runtime -czf "$runtime_backup_dir/config.tar.gz" .env local
@@ -324,7 +303,7 @@ git pull --ff-only
 
 安装器会保留 `.env` 与已有自定义 `local/`；但严格 dotenv 解析器会拒绝过时或未知键。只改已有配置、不需要补目录时可用 `./bin/runtime-deploy.sh`。
 
-回滚时先停止当前栈，恢复审核过的代码版本或部署包、配套 `.env` / `local/` 与镜像 digest。Git 部署示例（先把备份路径替换为自己的实际目录）：
+回滚时先停止当前栈，恢复审核过的代码版本、配套 `.env` / `local/` 与镜像 digest。Git 部署示例（先把备份路径替换为自己的实际目录）：
 
 ```bash
 cd /opt/runtime
@@ -336,8 +315,6 @@ runtime_restore_revision=$(cat "$runtime_backup_dir/revision.txt")
 git switch --detach "$runtime_restore_revision"
 tar -xzf "$runtime_backup_dir/config.tar.gz" -C /opt/runtime
 ```
-
-部署包方式则在停止栈后，把当前 `/opt/runtime` 改名留存，在 `/opt` 解压备份时保存的原始部署包，核验校验和，再恢复 `config.tar.gz`。不要直接用旧包覆盖一棵包含新版本多余文件的代码树。
 
 **仅当版本变化要求恢复旧数据时**，才在停止栈后执行下面的默认数据路径示例；普通配置回滚保留当前队列，跳过此步：
 
@@ -382,4 +359,4 @@ docker compose --profile log-vector --profile log-fluent-bit down --remove-orpha
 | healthy 但收不到通知 | 继续检查队列投递日志和 Telegram 权限；健康检查不验证 Bot token、群或话题 |
 | adapter 读不到文件 | 核查 `LOG_INPUT_DIR`、服务子目录和文件的组读/遍历权限；等待发现空文件后再追加错误行 |
 
-每台目标机保留：主机标识、系统/架构、Docker/Compose 版本、Git revision 或部署包 manifest、实际镜像 digest、profile、安装时间、doctor 报告、测试话题消息确认以及备份位置。不要把 `.env`、完整 `docker inspect` 或展开后的 `docker compose config` 作为公开验收附件，它们可能包含 token。
+每台目标机保留：主机标识、系统/架构、Docker/Compose 版本、Git revision、实际镜像 digest、profile、安装时间、doctor 报告、测试话题消息确认以及备份位置。不要把 `.env`、完整 `docker inspect` 或展开后的 `docker compose config` 作为公开验收附件，它们可能包含 token。

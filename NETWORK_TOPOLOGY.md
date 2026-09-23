@@ -285,8 +285,8 @@ General Webhook durable queue
    ↓ generic HTTP action
 Telegram Bot API / sendMessage
 
-chat_id:           -1003811007385
-message_thread_id: 361
+chat_id:           <TG_CHAT_ID>
+message_thread_id: <TG_TOPIC_ID>
 text prefix:       🖥 [HOST_LABEL][category][severity]
 ```
 

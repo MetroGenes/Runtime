@@ -70,7 +70,7 @@ resource/status token。Webhook 再按主机 `.env` 的 Chat/Topic 模板投递�
 ## 运维
 
 启用：在 `.env` 设置一个 profile、`LOG_WEBHOOK_TOKEN` 和输入目录，执行
-`sudo ./bin/runtime-install.sh`。停用：清空 profile 后运行 bootstrap/doctor/deploy；
+`./bin/runtime-install.sh`（root shell）。停用：清空 profile 后运行 bootstrap/doctor/deploy；
 核心三服务继续运行。切换实现时先停用旧 profile，再启用新 profile，不得同时读取
 同一输入。升级只改镜像版本/digest，先跑 Doctor 和 adapter 配置检查，再执行
 `runtime-deploy.sh`；回滚恢复旧 `.env` 镜像值和旧 Runtime revision。

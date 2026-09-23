@@ -32,7 +32,7 @@ for arg in "$@"; do
     --no-build) no_build=1 ;;
     -h|--help)
       cat <<'USAGE'
-usage: sudo ./bin/runtime-install.sh [--env-file=/path] [--build|--no-build]
+usage: ./bin/runtime-install.sh [--env-file=/path] [--build|--no-build] (run as root)
 
 The env file is copied once and never overwritten. If no .env exists and no
 env file is supplied, .env.example is copied and the command exits so secrets

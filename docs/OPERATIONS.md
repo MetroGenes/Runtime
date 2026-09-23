@@ -34,7 +34,7 @@ gh workflow run verify-release.yml -f version=1.0.0
 ## 部署前
 
 1. 在 `.env` 固定所有启用镜像的 `@sha256` digest，并确认 `DOCKER_API_TOKEN` 至少 32 字节。
-2. 执行 `sudo ./bin/runtime-bootstrap.sh` 和 `./bin/runtime-doctor.sh`；生产环境不要设置 `RUNTIME_ALLOW_UNPINNED_IMAGES=1`。
+2. 在 root shell 中执行 `./bin/runtime-bootstrap.sh` 和 `./bin/runtime-doctor.sh`；生产环境不要设置 `RUNTIME_ALLOW_UNPINNED_IMAGES=1`。
 3. 执行 `docker compose config --format json | python3 bin/runtime-compose-policy.py`，并确认只渲染 core 或所选的一个日志 profile。
 
 ## 错误日志 canary
@@ -59,7 +59,7 @@ IFS=$'\t' read -r log_input_dir runtime_gid < <(
 )
 canary_dir="${log_input_dir}/canary"
 sudo install -d -o root -g "$runtime_gid" -m 0750 "$canary_dir"
-docker compose up -d --wait
+./bin/runtime-deploy.sh
 sudo install -o root -g "$runtime_gid" -m 0640 /dev/null "$canary_dir/check.log"
 sleep 15
 printf '%s\n' \
