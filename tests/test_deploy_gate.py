@@ -28,10 +28,14 @@ class DeployGateTests(unittest.TestCase):
         # The fixture alone substitutes Docker; production keeps its fixed PATH.
         common += '\nruntime_set_safe_path() { export PATH=' + shlex.quote(str(self.root / "mockbin")) + ':"$PATH"; }\n'
         (self.root / "bin/lib/runtime-common.sh").write_text(common)
+        # Pin every image override: adapter images may be present in the runner
+        # environment (e.g. CI) and would otherwise change the pull command.
         (self.root / ".env").write_text(
             "WEBHOOK_IMAGE=example/webhook:1.0.0\n"
             "DOCKER_API_PROXY_IMAGE=local/proxy:test\n"
             "STATUS_MONITOR_IMAGE=local/monitor:test\n"
+            "VECTOR_IMAGE=\n"
+            "FLUENT_BIT_IMAGE=\n"
             "COMPOSE_PROFILES=\n"
         )
         self.model = b'{"services":{}}'
